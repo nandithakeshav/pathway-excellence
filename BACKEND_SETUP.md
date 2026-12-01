@@ -64,3 +64,15 @@ Export existing browser data from **Settings → Data Backup** before switching.
 The server uses MySQL tables for users, cookie sessions, reset codes, and one application-state JSON snapshot. Role comes from the server session. Principal and Coordinator accounts can save state; Coordinator writes cannot alter Principal/Coordinator account administration or school-wide criteria. Teacher reads are filtered to the signed-in teacher's records and public leaderboard data.
 
 For the deadline, the JSON snapshot centralizes school data across devices and is easier to migrate from the current React model. It is an interim storage model. Before production, split it into normalized teachers, attendance, monthly evaluations, holidays, rewards, and audit-log tables, add optimistic concurrency for concurrent edits, HTTPS hosting, origin/CSRF checks, backup/restore on the database, and a reviewed data migration. Do not expose the local development server to the public internet.
+
+## Railway deployment
+
+The repository includes `railway.json` for the production build, server start command, and `/api/health` check. In production, Express serves the Vite build and listens on Railway's `PORT`, keeping the frontend and API on the same origin.
+
+1. Create a Railway project from this GitHub repository and add a MySQL service.
+2. Set the app's `DATABASE_URL` to the Railway MySQL connection string. Run `npm run db:init` once against this database with a migration-capable account; configure the app's runtime database account with only the permissions it needs. Set `AUTO_CREATE_TABLES=false` for the web service.
+3. Add the required Firebase client `VITE_FIREBASE_*` variables in Railway before the build. Add the Firebase Admin service-account JSON as the secret variable `FIREBASE_SERVICE_ACCOUNT_JSON`; never commit it or put it in a `VITE_` variable. Alternatively, mount the credential file privately and set `FIREBASE_SERVICE_ACCOUNT_PATH`.
+4. Configure `NODE_ENV=production`, a random `SESSION_SECRET` of at least 32 characters, a distinct `OTP_HASH_SECRET`, `DEV_SHOW_OTP=false`, the `INITIAL_PRINCIPAL_*` values, and Resend's `RESEND_API_KEY` and verified `MAIL_FROM`.
+5. After deployment, add the Railway domain to Firebase Authentication's authorized domains and test sign-in, password reset, and `/api/health` over HTTPS.
+
+Do not use real school data until production origin/CSRF handling, database backups and restore, and the planned data migration have been reviewed.

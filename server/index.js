@@ -12,7 +12,7 @@ import { z } from "zod";
 import { adminAuth } from "./firebaseAdmin.js";
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const PORT = Number(process.env.API_PORT || 3001);
+const PORT = Number(process.env.PORT || process.env.API_PORT || 3001);
 const SESSION_COOKIE = "pathway_session";
 const SESSION_MS = 12 * 60 * 60 * 1000;
 const EMAIL = z.string().trim().email().max(254);
@@ -461,6 +461,17 @@ app.put("/api/state", authenticate, requireRole("principal", "coordinator"), asy
     return next(error);
   } finally { connection.release(); }
 });
+
+if (process.env.NODE_ENV === "production") {
+  app.use("/api", (_req, res) => result(res, 404, { success: false, code: "NOT_FOUND" }));
+  app.use(express.static(path.join(root, "dist"), { index: false }));
+  app.get("/{*path}", (req, res, next) => {
+    if (!req.accepts("html")) return next();
+    res.sendFile(path.join(root, "dist", "index.html"), error => {
+      if (error) next(error);
+    });
+  });
+}
 
 app.use((error, _req, res, _next) => {
   console.error(error);

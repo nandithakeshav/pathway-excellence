@@ -2,9 +2,8 @@
 // Import { adminAuth } from "./firebaseAdmin.js" in backend routes that need
 // to verify ID tokens or manage Firebase users.
 //
-// The path to the service-account JSON is read from the env variable
-// FIREBASE_SERVICE_ACCOUNT_PATH (set in .env).  The file itself must NEVER be
-// committed to git — secrets/ is in .gitignore.
+// Load credentials from FIREBASE_SERVICE_ACCOUNT_JSON or a private file named
+// by FIREBASE_SERVICE_ACCOUNT_PATH. Never commit service-account credentials.
 
 import { readFileSync } from "node:fs";
 import { resolve }      from "node:path";
@@ -14,22 +13,22 @@ import { getAuth }                      from "firebase-admin/auth";
 
 const root = resolve(fileURLToPath(import.meta.url), "..", "..");
 
+const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
 const serviceAccountPath = process.env.FIREBASE_SERVICE_ACCOUNT_PATH;
-if (!serviceAccountPath) {
+if (!serviceAccountJson && !serviceAccountPath) {
   throw new Error(
-    "FIREBASE_SERVICE_ACCOUNT_PATH is not set in .env. " +
-    "Add: FIREBASE_SERVICE_ACCOUNT_PATH=./secrets/firebase-admin.json"
+    "Set FIREBASE_SERVICE_ACCOUNT_JSON or FIREBASE_SERVICE_ACCOUNT_PATH. " +
+    "For local development, use FIREBASE_SERVICE_ACCOUNT_PATH=./secrets/firebase-admin.json."
   );
 }
 
-const absolutePath = resolve(root, serviceAccountPath);
 let serviceAccount;
 try {
-  serviceAccount = JSON.parse(readFileSync(absolutePath, "utf8"));
+  const contents = serviceAccountJson || readFileSync(resolve(root, serviceAccountPath), "utf8");
+  serviceAccount = JSON.parse(contents);
 } catch (err) {
-  throw new Error(
-    `Could not read the Firebase service-account file at ${absolutePath}: ${err.message}`
-  );
+  const source = serviceAccountJson ? "FIREBASE_SERVICE_ACCOUNT_JSON" : `file at ${resolve(root, serviceAccountPath)}`;
+  throw new Error(`Could not read Firebase service-account ${source}: ${err.message}`, { cause: err });
 }
 
 // Guard against accidentally initialising twice (e.g. during hot-reload in
