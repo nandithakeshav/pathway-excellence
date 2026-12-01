@@ -1767,14 +1767,20 @@ export default function App() {
   // the corresponding entry page. Each entry page consumes and clears it;
   // it's otherwise always null and has no effect on normal navigation.
   const [navTarget, setNavTarget] = useState(null);
-  const dirty = useRef(false);
+  const savePending = useRef(false);
   // True ONLY when saveData reports that every storage mechanism failed (e.g.
   // localStorage quota exceeded or blocked) — never on a successful save, and
   // it clears itself as soon as a later save succeeds. Nothing is deleted or
   // trimmed to free space; the data simply stays in memory and Retry re-saves
   // the CURRENT data.
   const [saveError, setSaveError] = useState(false);
-  function attemptSave() { saveData(data).then(ok => setSaveError(!ok)); }
+  function attemptSave() {
+    if (BACKEND_MODE && user?.role === "teacher") {
+      setSaveError(false);
+      return;
+    }
+    saveData(data).then(ok => setSaveError(!ok));
+  }
   useEffect(() => {
     let cancelled = false;
     async function initialize() {
@@ -1800,8 +1806,10 @@ export default function App() {
   async function handleLogin(nextUser) {
     if (BACKEND_MODE) {
       const serverData = await backendRequest("/state");
+      savePending.current = false;
       setData(serverData);
     }
+    setSaveError(false);
     setServerError("");
     setUser(nextUser);
     setActive("dashboard");
@@ -1826,13 +1834,19 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!data || loading) return;
-    if (!dirty.current) { dirty.current = true; return; }
-    const t = setTimeout(() => { saveData(data).then(ok => setSaveError(!ok)); }, 250);
+    if (!data || loading || !savePending.current) return;
+    const t = setTimeout(() => {
+      savePending.current = false;
+      saveData(data).then(ok => setSaveError(!ok));
+    }, 250);
     return () => clearTimeout(t);
   }, [data]);
 
-  function mutate(fn) { setData(prev => { const next = JSON.parse(JSON.stringify(prev)); fn(next); return next; }); }
+  function mutate(fn) {
+    if (BACKEND_MODE && user?.role === "teacher") return;
+    savePending.current = true;
+    setData(prev => { const next = JSON.parse(JSON.stringify(prev)); fn(next); return next; });
+  }
 
   if (loading || !data) {
     return <div className="boot-screen"><div className="boot-mark">✦</div><div>Loading Pathway Excellence…</div></div>;
@@ -5745,10 +5759,10 @@ function SettingsPage({ data, mutate, user }) {
 
       <div className="card" style={{ maxWidth: 460 }}>
         <h3>Data Backup</h3>
-        <p className="page-note" style={{ margin: "-4px 0 14px" }}>Download a copy of this browser's school data or restore a previous backup. Passwords are not included.</p>
+        <p className="page-note" style={{ margin: "-4px 0 14px" }}>Download a copy of the school data available to your account or restore a previous backup. Passwords are not included.</p>
         <div className="page-head-actions">
           <button className="btn btn-primary" type="button" onClick={exportBackup}>Download Backup</button>
-          <label className="btn btn-ghost" style={{ cursor: "pointer" }}>Import Backup<input type="file" accept="application/json,.json" onChange={importBackup} style={{ display: "none" }} /></label>
+          {user.role !== "teacher" && <label className="btn btn-ghost" style={{ cursor: "pointer" }}>Import Backup<input type="file" accept="application/json,.json" onChange={importBackup} style={{ display: "none" }} /></label>}
         </div>
         {backupMessage && <div className="form-success" style={{ marginTop: 12 }}>{backupMessage}</div>}
       </div>
