@@ -82,8 +82,14 @@ function hashToken(value) { return crypto.createHash("sha256").update(value).dig
 function normalizedEmail(value) { return String(value || "").trim().toLowerCase(); }
 function withoutPasswords(input) {
   const state = structuredClone(input);
-  if (state.principal) delete state.principal.password;
-  for (const account of [...(state.coordinators || []), ...(state.teachers || [])]) delete account.password;
+  if (state.principal) {
+    delete state.principal.password;
+    delete state.principal.profilePhoto;
+  }
+  for (const account of [...(state.coordinators || []), ...(state.teachers || [])]) {
+    delete account.password;
+    delete account.profilePhoto;
+  }
   return state;
 }
 function publicUser(user) {
@@ -561,7 +567,16 @@ app.get("/api/state", authenticate, async (req, res, next) => {
     const row = await stateRow();
     if (!row) return result(res, 503, { success: false, code: "STATE_NOT_INITIALIZED", message: "The school state has not been initialized. Run npm run db:init." });
     let state = withoutPasswords(row.state);
-    if (req.user.role === "teacher") {
+    if (req.user.role === "coordinator") {
+      const [teacherAccounts] = await pool.execute(
+        "SELECT entity_id, profile_photo FROM users WHERE role='teacher' AND profile_photo IS NOT NULL",
+      );
+      const photosById = new Map(teacherAccounts.map(account => [String(account.entity_id), account.profile_photo]));
+      state.teachers = (state.teachers || []).map(teacher => ({
+        ...teacher,
+        profilePhoto: photosById.get(String(teacher.id)) || null,
+      }));
+    } else if (req.user.role === "teacher") {
       const teacherId = req.user.entity_id;
       state.teachers = (state.teachers || []).map(teacher => teacher.id === teacherId ? teacher : {
         id: teacher.id, name: teacher.name, role: teacher.role, active: teacher.active, deleted: teacher.deleted,

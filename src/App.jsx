@@ -1728,7 +1728,10 @@ function SearchableTeacherSelect({ teachers, value, onChange, placeholder }) {
   return (
     <div className="searchable-select" ref={boxRef}>
       <button type="button" className="searchable-select-trigger" onClick={() => setOpen(o => !o)} aria-haspopup="listbox" aria-expanded={open}>
-        <span>{selected ? selected.name : (placeholder || "Select teacher…")}</span>
+        <span className="searchable-select-selected">
+          {selected && <Avatar name={selected.name} photo={selected.profilePhoto} />}
+          {selected ? selected.name : (placeholder || "Select teacher…")}
+        </span>
         <span className="searchable-select-caret">▾</span>
       </button>
       {open && (
@@ -1743,7 +1746,8 @@ function SearchableTeacherSelect({ teachers, value, onChange, placeholder }) {
               <button type="button" key={t.id} role="option" aria-selected={t.id === value}
                 className={"searchable-select-option" + (t.id === value ? " selected" : "")}
                 onClick={() => { onChange(t.id); setOpen(false); setQuery(""); }}>
-                {t.name} <span className="hint">{t.subjects.join(", ") || "Activity"}</span>
+                <Avatar name={t.name} photo={t.profilePhoto} />
+                <span className="searchable-select-option-text">{t.name} <span className="hint">{t.subjects.join(", ") || "Activity"}</span></span>
               </button>
             ))}
             {!filtered.length && <div className="searchable-select-empty">No matching teacher.</div>}
@@ -3051,7 +3055,7 @@ function TeacherManagementPage({ data, mutate, user }) {
             <tbody>
               {activeList.map(t => (
                 <tr key={t.id}>
-                  <td>{t.name}</td>
+                  <td><div className="teacher-name-cell"><Avatar name={t.name} photo={t.profilePhoto} /><span>{t.name}</span></div></td>
                   <td>{t.subjects.join(", ") || "—"}</td>
                   <td>{t.classes.join(", ") || "—"}</td>
                   <td>{t.username}</td>
@@ -3077,7 +3081,7 @@ function TeacherManagementPage({ data, mutate, user }) {
             <tbody>
               {archivedList.map(t => (
                 <tr key={t.id}>
-                  <td>{t.name}</td>
+                  <td><div className="teacher-name-cell"><Avatar name={t.name} photo={t.profilePhoto} /><span>{t.name}</span></div></td>
                   <td>{t.subjects.join(", ") || "—"}</td>
                   <td>{t.classes.join(", ") || "—"}</td>
                   <td>{t.username}</td>
@@ -6568,6 +6572,7 @@ function GlobalStyle() {
       .sidebar-user { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; padding: 0 4px; }
       .avatar { width: 36px; height: 36px; border-radius: 50%; background: var(--lavender); color: var(--cream); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; flex-shrink: 0; overflow: hidden; }
       .avatar img { width: 100%; height: 100%; object-fit: cover; }
+      .teacher-name-cell { display: flex; align-items: center; gap: 10px; }
       .avatar-lg { width: 46px; height: 46px; font-size: 15px; }
       .sidebar-user-name { font-size: 13px; font-weight: 600; }
       .sidebar-user-role { font-size: 11px; color: var(--charcoal-soft); }
@@ -6806,13 +6811,15 @@ function GlobalStyle() {
       /* ---------- searchable teacher select ---------- */
       .searchable-select { position: relative; min-width: 200px; }
       .searchable-select-trigger { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-family: 'Inter', sans-serif; border: 1px solid var(--beige-deep); background: var(--cream); border-radius: 12px; padding: 10px 12px; font-size: 14px; color: var(--charcoal); cursor: pointer; text-align: left; }
+      .searchable-select-selected { display: flex; align-items: center; gap: 8px; min-width: 0; }
       .searchable-select-trigger:hover { border-color: var(--terracotta); }
       .searchable-select-caret { font-size: 11px; color: var(--charcoal-soft); }
       .searchable-select-menu { position: absolute; z-index: 30; top: calc(100% + 6px); left: 0; min-width: 240px; background: #FFFBF3; border: 1px solid var(--beige-deep); border-radius: 14px; box-shadow: 0 20px 44px -16px rgba(58,46,48,0.35); padding: 8px; }
       .searchable-select-search { width: 100%; box-sizing: border-box; font-family: 'Inter', sans-serif; border: 1px solid var(--beige-deep); background: var(--cream); border-radius: 10px; padding: 8px 10px; font-size: 13px; color: var(--charcoal); outline: none; margin-bottom: 6px; }
       .searchable-select-search:focus { border-color: var(--terracotta); box-shadow: 0 0 0 3px rgba(103,6,38,0.14); }
       .searchable-select-options { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
-      .searchable-select-option { display: flex; align-items: baseline; gap: 6px; width: 100%; text-align: left; background: none; border: none; border-radius: 8px; padding: 7px 9px; font-size: 13px; color: var(--charcoal); cursor: pointer; }
+      .searchable-select-option { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: none; border: none; border-radius: 8px; padding: 7px 9px; font-size: 13px; color: var(--charcoal); cursor: pointer; }
+      .searchable-select-option-text { display: flex; align-items: baseline; gap: 6px; }
       .searchable-select-option:hover { background: var(--sage); }
       .searchable-select-option.selected { background: var(--sage); font-weight: 600; }
       .searchable-select-empty { padding: 8px 9px; font-size: 12.5px; color: var(--charcoal-soft); }
