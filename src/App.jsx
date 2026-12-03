@@ -2177,7 +2177,7 @@ function PrincipalDashboard({ data, user, setActive }) {
             {top.map(s => (
               <div className="mini-row" data-position={s.position} key={s.teacherId}>
                 <span className="mini-rank">{POSITION_MEDAL[s.position]}</span>
-                <TeacherIdentity teacher={data.teachers.find(t => t.id === s.teacherId)} name={s.name} className="mini-name" />
+                <span className="mini-name">{s.name}</span>
                 <span className="mini-score">{s.score}</span>
               </div>
             ))}
@@ -2938,10 +2938,7 @@ function CoordinatorDashboard({ data, mutate, user, setActive, setNavTarget }) {
             <h3>🏆 This Month's Leaderboard</h3>
             {lb?.released ? (
               <div className="mini-list mini-list-medals">
-                {liveTop3.map(s => {
-                  const teacher = data.teachers.find(t => t.id === s.teacherId);
-                  return <div className="mini-row" data-position={s.position} key={s.teacherId}><span className="mini-rank">{POSITION_MEDAL[s.position]}</span><TeacherIdentity teacher={teacher} name={s.name} className="mini-name" /><span className="mini-score">{s.score}</span></div>;
-                })}
+                {liveTop3.map(s => <div className="mini-row" data-position={s.position} key={s.teacherId}><span className="mini-rank">{POSITION_MEDAL[s.position]}</span><span className="mini-name">{s.name}</span><span className="mini-score">{s.score}</span></div>)}
               </div>
             ) : (
               <EmptyState title="Not yet released" body="This month's leaderboard hasn't been released to teachers yet. Release it from Leaderboard & Reward." />
@@ -5372,7 +5369,7 @@ function LeaderboardRewardPage({ data, mutate, user }) {
           <p className="page-note">Ranking is based only on {monthLabel(mk)}'s performance and stays hidden from teachers until released.</p>
           <div className="mini-list mini-list-medals">
             {preview.map(s => (
-              <div className="mini-row" data-position={s.position} key={s.teacherId}><span className="mini-rank">{POSITION_MEDAL[s.position]}</span><TeacherIdentity teacher={data.teachers.find(t => t.id === s.teacherId)} name={s.name} className="mini-name" /><span className="mini-score">{s.score}</span></div>
+              <div className="mini-row" data-position={s.position} key={s.teacherId}><span className="mini-rank">{POSITION_MEDAL[s.position]}</span><span className="mini-name">{s.name}</span><span className="mini-score">{s.score}</span></div>
             ))}
             {!preview.length && <EmptyState title="No teachers scored yet" body="Enter this month's evaluations first." />}
           </div>
@@ -6142,7 +6139,7 @@ function TeacherDashboard({ data, teacher }) {
               <div className="card">
                 <h3>🏆 This Month's Leaderboard</h3>
                 <div className="mini-list mini-list-medals">
-                  {liveTop3.map(s => <div className="mini-row" data-position={s.position} key={s.teacherId}><span className="mini-rank">{POSITION_MEDAL[s.position]}</span><TeacherIdentity teacher={data.teachers.find(t => t.id === s.teacherId)} name={s.name} className="mini-name" /><span className="mini-score">{s.score}</span></div>)}
+                  {liveTop3.map(s => <div className="mini-row" data-position={s.position} key={s.teacherId}><span className="mini-rank">{POSITION_MEDAL[s.position]}</span><span className="mini-name">{s.name}</span><span className="mini-score">{s.score}</span></div>)}
                 </div>
               </div>
             </div>
@@ -6401,7 +6398,7 @@ function TeacherLeaderboardPage({ data, teacher }) {
           <div className="mini-list mini-list-medals">
             {publicTop3.map(s => (
               <div className={"mini-row" + (s.teacherId === teacher.id ? " mini-row-self" : "")} data-position={s.position} key={s.teacherId}>
-                <span className="mini-rank">{POSITION_MEDAL[s.position]}</span><TeacherIdentity teacher={data.teachers.find(t => t.id === s.teacherId)} name={s.name} className="mini-name" /><span className="mini-score">{s.score}</span>
+                <span className="mini-rank">{POSITION_MEDAL[s.position]}</span><span className="mini-name">{s.name}</span><span className="mini-score">{s.score}</span>
               </div>
             ))}
           </div>
