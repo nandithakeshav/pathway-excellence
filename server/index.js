@@ -87,7 +87,7 @@ function withoutPasswords(input) {
   return state;
 }
 function publicUser(user) {
-  return { id: user.entity_id, username: user.username, name: user.display_name, role: user.role };
+  return { id: user.entity_id, username: user.username, name: user.display_name, role: user.role, profilePhoto: user.profile_photo || null };
 }
 function setSessionCookie(res, token) {
   res.cookie(SESSION_COOKIE, token, {
@@ -102,10 +102,18 @@ function clearSessionCookie(res) {
   res.clearCookie(SESSION_COOKIE, { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", path: "/" });
 }
 
-async function stateRow(connection = pool) {
-  const [rows] = await connection.execute("SELECT payload, version FROM app_state WHERE state_id=1");
+async function stateRow(connection = pool, { forUpdate = false } = {}) {
+  const [rows] = await connection.execute(`SELECT payload, version FROM app_state WHERE state_id=1${forUpdate ? " FOR UPDATE" : ""}`);
   if (!rows.length) return null;
   return { state: typeof rows[0].payload === "string" ? JSON.parse(rows[0].payload) : rows[0].payload, version: Number(rows[0].version) };
+}
+
+function parseIfMatchVersion(headerValue) {
+  if (!headerValue) return null;
+  const cleaned = String(headerValue).trim().replace(/^W\//, "").replace(/^"+|"+$/g, "");
+  if (!/^\d+$/.test(cleaned)) return null;
+  const num = Number(cleaned);
+  return Number.isSafeInteger(num) && num > 0 ? num : null;
 }
 
 async function authenticate(req, res, next) {
@@ -113,7 +121,7 @@ async function authenticate(req, res, next) {
     const token = req.cookies[SESSION_COOKIE];
     if (!token) return result(res, 401, { success: false, code: "UNAUTHENTICATED" });
     const [rows] = await pool.execute(
-      `SELECT u.id, u.entity_id, u.username, u.display_name, u.role, u.is_active
+      `SELECT u.id, u.entity_id, u.username, u.display_name, u.role, u.is_active, u.profile_photo
        FROM web_sessions s JOIN users u ON u.id=s.user_id
        WHERE s.token_hash=? AND s.expires_at > UTC_TIMESTAMP(3) LIMIT 1`,
       [hashToken(token)],
@@ -150,6 +158,27 @@ async function ensureUniqueAccounts(connection, state) {
     usernames.add(username);
     if (email && emails.has(email)) throw Object.assign(new Error("Each account must have a unique email address."), { status: 409, code: "EMAIL_TAKEN" });
     if (email) emails.add(email);
+  }
+  const teacherIds = (state.teachers || []).map(t => String(t.id));
+  const coordinatorIds = (state.coordinators || []).map(c => String(c.id));
+  // Clean up orphaned inactive user rows that are completely absent from app_state
+  // (for example, from an earlier stale-tab overwrite), while preserving all
+  // deactivated or archived accounts whose entity_id still exists in app_state.
+  if (teacherIds.length) {
+    await connection.query(
+      `DELETE FROM users WHERE role='teacher' AND is_active=FALSE AND entity_id NOT IN (${teacherIds.map(() => "?").join(",")})`,
+      teacherIds,
+    );
+  } else {
+    await connection.execute("DELETE FROM users WHERE role='teacher' AND is_active=FALSE");
+  }
+  if (coordinatorIds.length) {
+    await connection.query(
+      `DELETE FROM users WHERE role='coordinator' AND is_active=FALSE AND entity_id NOT IN (${coordinatorIds.map(() => "?").join(",")})`,
+      coordinatorIds,
+    );
+  } else {
+    await connection.execute("DELETE FROM users WHERE role='coordinator' AND is_active=FALSE");
   }
   for (const { role, entityId, account } of accounts) {
     if (!account?.username || !account?.name) continue;
@@ -215,17 +244,118 @@ async function ensureUniqueAccounts(connection, state) {
       );
     }
   }
-  const teacherIds = (state.teachers || []).map(t => String(t.id));
   if (teacherIds.length) {
     await connection.query(`UPDATE users SET is_active=FALSE WHERE role='teacher' AND entity_id NOT IN (${teacherIds.map(() => "?").join(",")})`, teacherIds);
   } else {
     await connection.execute("UPDATE users SET is_active=FALSE WHERE role='teacher'");
   }
-  const coordinatorIds = (state.coordinators || []).map(c => String(c.id));
   if (coordinatorIds.length) {
     await connection.query(`UPDATE users SET is_active=FALSE WHERE role='coordinator' AND entity_id NOT IN (${coordinatorIds.map(() => "?").join(",")})`, coordinatorIds);
   } else {
     await connection.execute("UPDATE users SET is_active=FALSE WHERE role='coordinator'");
+  }
+  await connection.execute("DELETE s FROM web_sessions s JOIN users u ON u.id = s.user_id WHERE u.is_active = FALSE");
+}
+
+function isDateBlockedForTeacher(teacher, dateStr) {
+  if (!teacher || !dateStr) return false;
+  const inactiveFrom = teacher.inactiveFrom || (teacher.active === false ? "1970-01-01" : null);
+  if (inactiveFrom && dateStr >= inactiveFrom) return true;
+  if (Array.isArray(teacher.inactiveGaps)) {
+    if (teacher.inactiveGaps.some(g => g?.from && g?.to && dateStr >= g.from && dateStr < g.to)) return true;
+  }
+  return false;
+}
+
+function validateDeactivatedTeacherRecordEdits(previousState, nextState) {
+  const teachers = nextState?.teachers || [];
+  const prevMonthly = previousState?.monthly || {};
+  const nextMonthly = nextState?.monthly || {};
+  const reject = (message) => Object.assign(new Error(message), { status: 400, code: "DEACTIVATED_TEACHER_RECORD_LOCKED" });
+
+  for (const teacher of teachers) {
+    const inactiveFrom = teacher.inactiveFrom || (teacher.active === false ? "1970-01-01" : null);
+    const hasInactiveGaps = Array.isArray(teacher.inactiveGaps) && teacher.inactiveGaps.length > 0;
+    if (!inactiveFrom && !hasInactiveGaps) continue;
+
+    const prevTeacherMonths = prevMonthly[teacher.id] || {};
+    const nextTeacherMonths = nextMonthly[teacher.id] || {};
+    const monthKeys = new Set([...Object.keys(prevTeacherMonths), ...Object.keys(nextTeacherMonths)]);
+
+    for (const mk of monthKeys) {
+      const prevRec = prevTeacherMonths[mk] || {};
+      const nextRec = nextTeacherMonths[mk] || {};
+      if (JSON.stringify(prevRec) === JSON.stringify(nextRec)) continue;
+
+      const prevAtt = prevRec.attendance || {};
+      const nextAtt = nextRec.attendance || {};
+      for (const dateStr of new Set([...Object.keys(prevAtt), ...Object.keys(nextAtt)])) {
+        if ((prevAtt[dateStr] || null) !== (nextAtt[dateStr] || null) && isDateBlockedForTeacher(teacher, dateStr)) {
+          throw reject("Cannot add or edit attendance dated on or after the teacher's deactivation date.");
+        }
+      }
+
+      const prevObs = new Map((prevRec.discipline?.observations || []).map(o => [o.id, o]));
+      for (const obs of (nextRec.discipline?.observations || [])) {
+        const prior = prevObs.get(obs.id);
+        if ((!prior || JSON.stringify(prior) !== JSON.stringify(obs)) && isDateBlockedForTeacher(teacher, obs.date)) {
+          throw reject("Cannot add or edit classroom observations dated on or after the teacher's deactivation date.");
+        }
+      }
+
+      const prevInit = new Map((prevRec.initiative?.entries || []).map(e => [e.id, e]));
+      for (const entry of (nextRec.initiative?.entries || [])) {
+        const prior = prevInit.get(entry.id);
+        if ((!prior || JSON.stringify(prior) !== JSON.stringify(entry)) && isDateBlockedForTeacher(teacher, entry.date)) {
+          throw reject("Cannot add or edit teacher initiatives dated on or after the teacher's deactivation date.");
+        }
+      }
+
+      const prevSyl = new Map((prevRec.syllabus || []).map(r => [r.id, r]));
+      for (const row of (nextRec.syllabus || [])) {
+        const prior = prevSyl.get(row.id);
+        if (!prior && !row.planned && !row.completed && !row.entryDate) continue;
+        const changed = !prior || prior.planned !== row.planned || prior.completed !== row.completed || prior.entryDate !== row.entryDate;
+        if (!changed) continue;
+        if (row.entryDate) {
+          if (isDateBlockedForTeacher(teacher, row.entryDate)) {
+            throw reject("Cannot add or edit syllabus records dated on or after the teacher's deactivation date.");
+          }
+        } else if (inactiveFrom && mk >= inactiveFrom.slice(0, 7)) {
+          throw reject("Syllabus entry date must be before the teacher's deactivation date.");
+        }
+      }
+
+      const prevAsm = new Map((prevRec.assessment || []).map(r => [r.id, r]));
+      for (const row of (nextRec.assessment || [])) {
+        const prior = prevAsm.get(row.id);
+        if (!prior && !row.touched && !row.entryDate) continue;
+        const changed = !prior || Boolean(prior.touched) !== Boolean(row.touched) || prior.entryDate !== row.entryDate || JSON.stringify(prior.marks || {}) !== JSON.stringify(row.marks || {});
+        if (!changed) continue;
+        if (row.entryDate) {
+          if (isDateBlockedForTeacher(teacher, row.entryDate)) {
+            throw reject("Cannot add or edit assessment records dated on or after the teacher's deactivation date.");
+          }
+        } else if (inactiveFrom && mk >= inactiveFrom.slice(0, 7)) {
+          throw reject("Assessment entry date must be before the teacher's deactivation date.");
+        }
+      }
+
+      const prevGen = prevRec.assessmentGeneral;
+      const nextGen = nextRec.assessmentGeneral;
+      if (nextGen && (nextGen.touched || nextGen.entryDate)) {
+        const changed = !prevGen || Boolean(prevGen.touched) !== Boolean(nextGen.touched) || prevGen.entryDate !== nextGen.entryDate || JSON.stringify(prevGen.marks || {}) !== JSON.stringify(nextGen.marks || {});
+        if (changed) {
+          if (nextGen.entryDate) {
+            if (isDateBlockedForTeacher(teacher, nextGen.entryDate)) {
+              throw reject("Cannot add or edit assessment records dated on or after the teacher's deactivation date.");
+            }
+          } else if (inactiveFrom && mk >= inactiveFrom.slice(0, 7)) {
+            throw reject("Assessment entry date must be before the teacher's deactivation date.");
+          }
+        }
+      }
+    }
   }
 }
 
@@ -260,7 +390,10 @@ app.post("/api/auth/resolve-email", resolveEmailLimiter, async (req, res, next) 
     if (id.includes("@")) {
       return result(res, 200, { success: true, email: id });
     }
-    const [rows] = await pool.execute("SELECT normalized_email FROM users WHERE username=? AND is_active=TRUE LIMIT 1", [id]);
+    const [rows] = await pool.execute("SELECT normalized_email, is_active FROM users WHERE username=? LIMIT 1", [id]);
+    if (rows.length && !rows[0].is_active) {
+      return result(res, 403, { success: false, code: "ACCOUNT_INACTIVE", message: "This account has been deactivated. Contact the Principal." });
+    }
     if (rows.length && rows[0].normalized_email) {
       return result(res, 200, { success: true, email: rows[0].normalized_email });
     }
@@ -311,7 +444,7 @@ app.post("/api/auth/firebase-login", authLimiter, async (req, res, next) => {
     //    If the email isn't in our table the Principal never created this account
     //    — we must not let them in.
     const [rows] = await pool.execute(
-      `SELECT id, entity_id, username, display_name, role, is_active, firebase_uid
+      `SELECT id, entity_id, username, display_name, role, is_active, firebase_uid, profile_photo
          FROM users
         WHERE normalized_email = ? LIMIT 1`,
       [firebaseEmail],
@@ -362,7 +495,7 @@ app.get("/api/auth/session", async (req, res, next) => {
     const token = req.cookies[SESSION_COOKIE];
     if (!token) return result(res, 200, { success: true, authenticated: false, user: null });
     const [rows] = await pool.execute(
-      `SELECT u.id, u.entity_id, u.username, u.display_name, u.role, u.is_active
+      `SELECT u.id, u.entity_id, u.username, u.display_name, u.role, u.is_active, u.profile_photo
        FROM web_sessions s JOIN users u ON u.id=s.user_id
        WHERE s.token_hash=? AND s.expires_at > UTC_TIMESTAMP(3) LIMIT 1`, [hashToken(token)],
     );
@@ -371,6 +504,23 @@ app.get("/api/auth/session", async (req, res, next) => {
       return result(res, 200, { success: true, authenticated: false, user: null });
     }
     return result(res, 200, { success: true, authenticated: true, user: publicUser(rows[0]) });
+  } catch (error) { return next(error); }
+});
+
+app.put("/api/profile/photo", authenticate, async (req, res, next) => {
+  const parsed = z.object({ photo: z.string().max(500_000).nullable() }).safeParse(req.body);
+  if (!parsed.success) return result(res, 400, { success: false, code: "INVALID_PROFILE_PHOTO", message: "The profile photo is invalid or too large." });
+  const photo = parsed.data.photo;
+  if (photo !== null) {
+    const match = /^data:image\/(?:jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(photo);
+    const bytes = match ? Buffer.from(match[1], "base64") : null;
+    if (!match || !bytes?.length || bytes.length > 375_000 || bytes.toString("base64") !== match[1]) {
+      return result(res, 400, { success: false, code: "INVALID_PROFILE_PHOTO", message: "Use a JPEG, PNG, or WebP image smaller than 375 KB." });
+    }
+  }
+  try {
+    await pool.execute("UPDATE users SET profile_photo=? WHERE id=?", [photo, req.user.id]);
+    return result(res, 200, { success: true, profilePhoto: photo });
   } catch (error) { return next(error); }
 });
 
@@ -430,12 +580,26 @@ app.get("/api/state", authenticate, async (req, res, next) => {
 });
 
 app.put("/api/state", authenticate, requireRole("principal", "coordinator"), async (req, res, next) => {
-  const parsed = z.object({ state: z.record(z.string(), z.unknown()) }).safeParse(req.body);
+  const parsed = z.object({
+    state: z.record(z.string(), z.unknown()),
+    expectedVersion: z.number().int().positive().optional(),
+  }).safeParse(req.body);
   if (!parsed.success) return result(res, 400, { success: false, code: "INVALID_STATE", message: "The submitted school data is not valid." });
+  const headerVersion = parseIfMatchVersion(req.get("if-match"));
+  const expectedVersion = parsed.data.expectedVersion ?? headerVersion;
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
-    const previous = await stateRow(connection);
+    const previous = await stateRow(connection, { forUpdate: true });
+    if (previous && expectedVersion !== null && expectedVersion !== previous.version) {
+      await connection.rollback();
+      return result(res, 409, {
+        success: false,
+        code: "STATE_CONFLICT",
+        currentVersion: previous.version,
+        message: "School data was updated by another user or tab. Please reload the latest data before saving.",
+      });
+    }
     const state = withoutPasswords(parsed.data.state);
     if (req.user.role === "coordinator" && previous) {
       // Coordinators may save teacher changes, but principal-managed settings
@@ -448,14 +612,17 @@ app.put("/api/state", authenticate, requireRole("principal", "coordinator"), asy
       await connection.rollback();
       return result(res, 400, { success: false, code: "INVALID_STATE", message: "The school data is missing account lists." });
     }
+    validateDeactivatedTeacherRecordEdits(previous?.state, state);
     await ensureUniqueAccounts(connection, state);
     if (previous) {
       await connection.execute("UPDATE app_state SET payload=?, version=version+1 WHERE state_id=1", [JSON.stringify(state)]);
     } else {
       await connection.execute("INSERT INTO app_state (state_id, payload) VALUES (1, ?)", [JSON.stringify(state)]);
     }
+    const nextVersion = previous ? previous.version + 1 : 1;
     await connection.commit();
-    return result(res, 200, { success: true });
+    res.set("ETag", `"${nextVersion}"`);
+    return result(res, 200, { success: true, version: nextVersion });
   } catch (error) {
     await connection.rollback();
     return next(error);
@@ -485,6 +652,15 @@ async function start() {
   if (process.env.AUTO_CREATE_TABLES === "true") {
     const sql = await fs.readFile(schemaPath, "utf8");
     for (const statement of sql.split(";").map(s => s.trim()).filter(Boolean)) await pool.query(statement);
+  }
+  const [userTables] = await pool.execute(
+    "SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='users' LIMIT 1",
+  );
+  if (userTables.length) {
+    const [photoColumns] = await pool.execute(
+      "SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='users' AND column_name='profile_photo' LIMIT 1",
+    );
+    if (!photoColumns.length) await pool.execute("ALTER TABLE users ADD COLUMN profile_photo MEDIUMTEXT NULL");
   }
   await pool.query("SELECT 1");
   app.listen(PORT, "0.0.0.0", () => console.info(`Pathway Excellence API ready on http://localhost:${PORT}`));

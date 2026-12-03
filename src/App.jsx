@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from "react"
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar, Cell } from "recharts";
 import * as XLSX from "xlsx";
 import { auth } from "./firebase.js";
-import { EmailAuthProvider, reauthenticateWithCredential, sendPasswordResetEmail, signInWithEmailAndPassword, updatePassword } from "firebase/auth";
+import { EmailAuthProvider, reauthenticateWithCredential, sendPasswordResetEmail, signInWithEmailAndPassword, signOut as firebaseSignOut, updatePassword } from "firebase/auth";
 
 /* =========================================================================
    PATHWAY EXCELLENCE — Teacher Performance Evaluation & Analytics System
@@ -137,12 +137,16 @@ function monthBounds(mk) {
 // Was this teacher active at any point during month `mk`? The deletion month
 // remains available to historical reports only if they were active after its
 // first day; later months exclude them.
+function effectiveInactiveFrom(teacher) {
+  return teacher?.inactiveFrom || (teacher?.active === false ? "1970-01-01" : null);
+}
 function isTeacherActiveInMonth(t, mk) {
   const { start, end } = monthBounds(mk);
   const joined = t.joinedDate || "1970-01-01";
   if (joined > end) return false;
   if (t.deleted && (t.deletedDate || todayISO()) <= start) return false;
-  if (t.inactiveFrom && t.inactiveFrom <= start) return false;
+  const inactiveFrom = effectiveInactiveFrom(t);
+  if (inactiveFrom && inactiveFrom <= start) return false;
   return true;
 }
 // Historical reports use this roster so saved data remains visible in valid
@@ -169,7 +173,8 @@ function teachersForEntryMonth(teachers, mk) {
 function isTeacherActiveToday(t) {
   const today = todayISO();
   if (t.deleted) return false;
-  if (t.inactiveFrom && t.inactiveFrom <= today) return false;
+  const inactiveFrom = effectiveInactiveFrom(t);
+  if (inactiveFrom && inactiveFrom <= today) return false;
   return true;
 }
 function teacherDateEligibilityError(teacher, dateStr) {
@@ -177,12 +182,43 @@ function teacherDateEligibilityError(teacher, dateStr) {
   const joined = teacher.joinedDate || "1970-01-01";
   if (dateStr < joined) return "This date is before the teacher's joined date.";
   if (teacher.deleted && dateStr >= (teacher.deletedDate || todayISO())) return "This date is on or after the teacher's removal date.";
-  if (teacher.inactiveFrom && dateStr >= teacher.inactiveFrom) return "This date is on or after the teacher's deactivation date.";
+  const inactiveFrom = effectiveInactiveFrom(teacher);
+  if (inactiveFrom && dateStr >= inactiveFrom) return "This date is on or after the teacher's deactivation date.";
   return "";
 }
 function teacherEntryDateEligibilityError(teacher, dateStr) {
   if (teacher?.deleted) return "This teacher has been deleted and cannot receive new entries.";
+  if (inRecordedInactiveGap(teacher, dateStr)) return "This date falls within the teacher's inactive period.";
   return teacherDateEligibilityError(teacher, dateStr);
+}
+function teacherEntryDateBoundsForMonth(mk, teacher) {
+  const { start, end } = monthBounds(mk);
+  const min = teacher?.joinedDate && teacher.joinedDate > start ? teacher.joinedDate : start;
+  let max = mk > currentMonthKey() ? end : (end < todayISO() ? end : todayISO());
+  const cutoffs = [
+    teacher?.deleted ? (teacher.deletedDate || todayISO()) : null,
+    effectiveInactiveFrom(teacher),
+  ].filter(cutoff => cutoff && cutoff <= end);
+  if (cutoffs.length) {
+    const firstIneligibleDate = cutoffs.sort()[0];
+    const previous = new Date(firstIneligibleDate + "T00:00:00");
+    previous.setDate(previous.getDate() - 1);
+    const lastEligibleDate = `${previous.getFullYear()}-${String(previous.getMonth() + 1).padStart(2, "0")}-${String(previous.getDate()).padStart(2, "0")}`;
+    if (lastEligibleDate < max) max = lastEligibleDate;
+  }
+  return { min, max };
+}
+function monthlyEntryDateError(mk, teacher, dateStr) {
+  if (!dateStr) return "Select an entry date.";
+  const { start, end } = monthBounds(mk);
+  if (dateStr < start || dateStr > end) return "Entry date must fall within the selected month.";
+  if (dateStr > todayISO()) return "Entry date cannot be in the future.";
+  return teacherEntryDateEligibilityError(teacher, dateStr);
+}
+function defaultDateForMonthlyRecord(mk, teacher, storedDate) {
+  const { start, end } = monthBounds(mk);
+  if (storedDate && storedDate >= start && storedDate <= end) return storedDate;
+  return defaultDateForTeacherMonth(mk, teacher);
 }
 // Historical date eligibility is used by reports to retain valid records
 // from before a teacher was deleted. Data-entry pages use the stricter
@@ -1036,6 +1072,14 @@ async function saveData(data) {
 /* ============================== UI ATOMS ================================= */
 
 function Sparkle({ style }) { return <span className="sparkle" style={style}>✦</span>; }
+function Avatar({ name, photo, className = "" }) {
+  const initials = (name || "").split(" ").filter(Boolean).map(word => word[0]).slice(0, 2).join("");
+  return (
+    <div className={`avatar ${className}`.trim()}>
+      {photo ? <img src={photo} alt="" /> : initials}
+    </div>
+  );
+}
 
 // Purely decorative botanical line-art sprig (thin curved stem + a few small
 // leaves), used for subtle Pinterest-style accents around the branding and
@@ -1434,6 +1478,9 @@ function LoginScreen({ data, serverError, onLogin }) {
       });
       await onLogin(response.user);
     } catch (err) {
+      if (auth.currentUser) {
+        try { await firebaseSignOut(auth); } catch {}
+      }
       console.warn("Sign-in error:", err);
       let msg = err.message || "We couldn't sign you in. Please check your credentials.";
       if (
@@ -1565,6 +1612,23 @@ const NAV = {
   ],
 };
 
+function PrincipalEntryMode({ overview, entry, navTarget }) {
+  const [mode, setMode] = useState("overview");
+  useEffect(() => {
+    if (navTarget) setMode("entry");
+  }, [navTarget]);
+  return (
+    <>
+      <div className="role-tabs role-tabs-inline">
+        <button className={"role-tab" + (mode === "overview" ? " active" : "")} onClick={() => setMode("overview")}>Overview</button>
+        <button className={"role-tab" + (mode === "entry" ? " active" : "")} onClick={() => setMode("entry")}>Enter / Edit Records</button>
+      </div>
+      <div style={{ display: mode === "overview" ? "block" : "none" }}>{overview}</div>
+      <div style={{ display: mode === "entry" ? "block" : "none" }}>{entry}</div>
+    </>
+  );
+}
+
 // Longer, descriptive main-page headings for the topbar — separate from the
 // short sidebar navigation labels above, which stay exactly as they are.
 // Only these four sections get a different heading than their sidebar label;
@@ -1602,7 +1666,7 @@ function Sidebar({ role, active, setActive, user, onLogout, mobileOpen, setMobil
         <div className="sidebar-foot">
           <LeafSprig className="sidebar-foot-leaf" />
           <div className="sidebar-user">
-            <div className="avatar">{user.name.split(" ").map(w => w[0]).slice(0, 2).join("")}</div>
+            <Avatar name={user.name} photo={user.profilePhoto} />
             <div>
               <div className="sidebar-user-name">{user.name}</div>
               <div className="sidebar-user-role">{role[0].toUpperCase() + role.slice(1)}</div>
@@ -1696,7 +1760,7 @@ function TeacherCard({ teacher, rec, onClick, criteria, data, mk }) {
   return (
     <button className="teacher-card" onClick={onClick}>
       <div className="teacher-card-top">
-        <div className="avatar avatar-lg">{teacher.name.split(" ").map(w => w[0]).slice(0, 2).join("")}</div>
+        <Avatar name={teacher.name} photo={teacher.profilePhoto} className="avatar-lg" />
         <div>
           <div className="teacher-card-name">{teacher.name}</div>
           <div className="teacher-card-sub">{teacher.subjects.join(", ") || "Activity"} {teacher.classes.length ? "· " + teacher.classes.join(", ") : ""}</div>
@@ -1748,6 +1812,7 @@ export default function App() {
     if (BACKEND_MODE) {
       try { await backendRequest("/auth/logout", { method: "POST" }); } catch (error) { console.warn("Server sign-out failed", error); }
     }
+    try { await firebaseSignOut(auth); } catch {}
     setUser(null);
     setActive("dashboard");
   }
@@ -1847,6 +1912,9 @@ export default function App() {
     savePending.current = true;
     setData(prev => { const next = JSON.parse(JSON.stringify(prev)); fn(next); return next; });
   }
+  function updateProfilePhoto(photo) {
+    setUser(current => current ? { ...current, profilePhoto: photo } : current);
+  }
 
   if (loading || !data) {
     return <div className="boot-screen"><div className="boot-mark">✦</div><div>Loading Pathway Excellence…</div></div>;
@@ -1867,7 +1935,7 @@ export default function App() {
       <main className="main-area">
         <Topbar title={pageHeadingFor(user.role, active)} lowered={active !== "dashboard" && active !== "settings"} onMenu={() => setMobileOpen(true)} />
         <div className="content">
-          <RoutedPage role={user.role} active={active} user={user} data={data} mutate={mutate} setActive={guardedSetActive} navTarget={navTarget} setNavTarget={setNavTarget} registerUnsavedGuard={registerUnsavedGuard} />
+          <RoutedPage role={user.role} active={active} user={user} data={data} mutate={mutate} setActive={guardedSetActive} navTarget={navTarget} setNavTarget={setNavTarget} registerUnsavedGuard={registerUnsavedGuard} onProfilePhotoChange={updateProfilePhoto} />
         </div>
       </main>
       <SaveErrorToast show={saveError} onRetry={attemptSave} onDismiss={() => setSaveError(false)} />
@@ -1884,17 +1952,17 @@ export default function App() {
   );
 }
 
-function RoutedPage({ role, active, user, data, mutate, setActive, navTarget, setNavTarget, registerUnsavedGuard }) {
-  const commonProps = { data, mutate, user, setActive, navTarget, setNavTarget, registerUnsavedGuard };
+function RoutedPage({ role, active, user, data, mutate, setActive, navTarget, setNavTarget, registerUnsavedGuard, onProfilePhotoChange }) {
+  const commonProps = { data, mutate, user, setActive, navTarget, setNavTarget, registerUnsavedGuard, onProfilePhotoChange };
   if (role === "principal") {
     switch (active) {
       case "dashboard": return <PrincipalDashboard {...commonProps} />;
       case "teachers": return <TeachersOverview {...commonProps} />;
       case "coordinatorManagement": return <CoordinatorManagementPage {...commonProps} />;
-      case "attendance": return <AttendanceOverview {...commonProps} />;
-      case "syllabus": return <SyllabusOverview {...commonProps} />;
-      case "assessment": return <AssessmentOverview {...commonProps} />;
-      case "classroom": return <ClassroomOverview {...commonProps} />;
+      case "attendance": return <PrincipalEntryMode key={active} navTarget={navTarget} overview={<AttendanceOverview {...commonProps} />} entry={<AttendanceEntryPage {...commonProps} />} />;
+      case "syllabus": return <PrincipalEntryMode key={active} navTarget={navTarget} overview={<SyllabusOverview {...commonProps} />} entry={<SyllabusEntryPage {...commonProps} />} />;
+      case "assessment": return <PrincipalEntryMode key={active} navTarget={navTarget} overview={<AssessmentOverview {...commonProps} />} entry={<AssessmentEntryPage {...commonProps} />} />;
+      case "classroom": return <PrincipalEntryMode key={active} navTarget={navTarget} overview={<ClassroomOverview {...commonProps} />} entry={<ClassroomEntryPage {...commonProps} />} />;
       case "club": return <ClubOverview {...commonProps} />;
       case "reports": return <ReportsPage {...commonProps} />;
       case "auditLog": return <AuditLogPage {...commonProps} />;
@@ -1932,7 +2000,7 @@ function RoutedPage({ role, active, user, data, mutate, setActive, navTarget, se
       case "club": return <TeacherClubPage {...tp} />;
       case "history": return <TeacherHistoryPage {...tp} />;
       case "leaderboard": return <TeacherLeaderboardPage {...tp} />;
-      case "settings": return <SettingsPage data={data} mutate={mutate} user={{ role: "teacher", username: teacher.username }} />;
+      case "settings": return <SettingsPage data={data} mutate={mutate} user={{ ...user, role: "teacher", username: teacher.username }} onProfilePhotoChange={onProfilePhotoChange} />;
       default: return null;
     }
   }
@@ -2921,8 +2989,8 @@ function TeacherManagementPage({ data, mutate, user }) {
   function toggleActive(id) {
     mutate(d => {
       const t = d.teachers.find(t => t.id === id);
-      const before = t.active;
-      t.active = !t.active;
+      const before = t.active !== false;
+      t.active = !before;
       // Date-window field mirroring `deletedDate` — lets historical months up
       // to (and including) this date keep showing the teacher in reports,
       // while current/future months correctly stop. Reactivating clears it
@@ -2988,11 +3056,11 @@ function TeacherManagementPage({ data, mutate, user }) {
                   <td>{t.classes.join(", ") || "—"}</td>
                   <td>{t.username}</td>
                   <td>{t.joinedDate ? formatDateDisplay(t.joinedDate) : "—"}</td>
-                  <td>{t.active ? <Badge tone="sage">Active</Badge> : <Badge tone="terracotta">Deactivated</Badge>}</td>
+                  <td>{t.active !== false ? <Badge tone="sage">Active</Badge> : <Badge tone="terracotta">Deactivated{t.inactiveFrom && t.inactiveFrom !== "1970-01-01" ? ` — ${formatDateDisplay(t.inactiveFrom)}` : ""}</Badge>}</td>
                   <td>
                     <div className="row-actions">
                       <button className="row-action-btn" onClick={() => setEditing(t)}>Edit</button>
-                      <button className="row-action-btn" onClick={() => toggleActive(t.id)}>{t.active ? "Deactivate" : "Activate"}</button>
+                      <button className="row-action-btn" onClick={() => toggleActive(t.id)}>{t.active !== false ? "Deactivate" : "Activate"}</button>
                       <button className="row-action-btn row-action-btn-danger" onClick={() => setDeleting(t)}>Delete</button>
                     </div>
                   </td>
@@ -3050,7 +3118,8 @@ function TeacherEditModal({ data, teacher, onClose, onSave }) {
   // value is re-attached untouched (see submit). New teachers get no password
   // here at all — they set their own via Forgot Password once the backend exists.
   const makeInitialForm = () => teacher ? (({ password: _stored, ...rest }) => ({ ...JSON.parse(JSON.stringify(rest)), email: rest.email || "" }))(teacher) : {
-    id: uid("tch"), name: "", username: "", email: "", password: "", // no password is ever set here — the teacher creates their own via the email/OTP flow (backend) active: true, role: "academic",
+    id: uid("tch"), name: "", username: "", email: "", password: "", // no password is ever set here — the teacher creates their own via the email/OTP flow (backend)
+    active: true, role: "academic",
     subjects: [], classes: [], assignments: [], clubActivitiesAssigned: [],
     joinedDate: todayISO(), deleted: false, deletedDate: null, inactiveFrom: null,
   };
@@ -3404,6 +3473,11 @@ function AttendanceOverviewPage({ data, mutate, user, navTarget, setNavTarget })
       <div className="card">
         <h3>{monthLabel(mk)} — {teacher?.name}</h3>
         {teacher?.deleted && <p className="page-note">This teacher was removed on {formatDateDisplay(teacher.deletedDate)}. Days on or after that date are locked; earlier records are preserved.</p>}
+        {!teacher?.deleted && effectiveInactiveFrom(teacher) && (
+          <p className="page-note">
+            This teacher was deactivated{effectiveInactiveFrom(teacher) !== "1970-01-01" ? ` on ${formatDateDisplay(effectiveInactiveFrom(teacher))}` : ""}. Days on or after that date are locked; earlier records remain preserved and editable.
+          </p>
+        )}
         <div className="legend">
           {ATTENDANCE_STATUSES.map(s => <span key={s.code} className="legend-item">{s.emoji} {s.label} ({s.points > 0 ? "+" : ""}{s.points})</span>)}
         </div>
@@ -3781,6 +3855,7 @@ function SyllabusEntryPage({ data, mutate, user, navTarget, setNavTarget, regist
   // Inline validation message per row key (non-negative numbers; Completed
   // Units may never exceed Planned Units). Invalid rows cannot be saved.
   const [rowErrors, setRowErrors] = useState({});
+  const [entryDates, setEntryDates] = useState({});
   // Rows that were just saved — shows a transient "Saved ✓" per row, cleared
   // as soon as that row is edited again or after a short timeout.
   const [savedRows, setSavedRows] = useState({});
@@ -3893,11 +3968,13 @@ function SyllabusEntryPage({ data, mutate, user, navTarget, setNavTarget, regist
   // Commits exactly one row to the real data structure — this is the ONLY
   // place this page writes to `data.monthly[...].syllabus`, and it happens
   // once per explicit Save click, never per keystroke.
-  function handleSaveRow(teacherId, row, teacherName) {
+  function handleSaveRow(teacherId, row, teacherName, entryDate) {
     if (isFutureMonth) return; // validated on save, not just via the disabled Save button below
     const key = teacherId + "::" + row.id;
     const d = draft[key];
     if (!d || rowErrors[key]) return; // nothing pending, or invalid — Save stays disabled for these anyway
+    const teacher = data.teachers.find(t => t.id === teacherId);
+    if (monthlyEntryDateError(mk, teacher, entryDate)) return;
     // Integer enforcement happens here too, not just in the input's inline
     // validation above — this is the actual save path, and a value must
     // never persist as a non-integer even if the UI check were bypassed.
@@ -3906,7 +3983,7 @@ function SyllabusEntryPage({ data, mutate, user, navTarget, setNavTarget, regist
     if (!Number.isInteger(Number(d.planned)) || !Number.isInteger(Number(d.completed))) return;
     if (completedNum > plannedNum) return;
     const beforePlanned = row.planned, beforeCompleted = row.completed;
-    const changed = beforePlanned !== plannedNum || beforeCompleted !== completedNum;
+    const changed = beforePlanned !== plannedNum || beforeCompleted !== completedNum || row.entryDate !== entryDate;
     mutate(dd => {
       if (!dd.monthly[teacherId]) dd.monthly[teacherId] = {};
       if (!dd.monthly[teacherId][mk]) dd.monthly[teacherId][mk] = emptyRecord();
@@ -3914,7 +3991,7 @@ function SyllabusEntryPage({ data, mutate, user, navTarget, setNavTarget, regist
       const currentAssignments = draftTeacher.assignments.length ? draftTeacher.assignments : [{ id: "gen", class: "General", subject: draftTeacher.subjects[0] || "Activity" }];
       const { visible, orphaned } = reconcileAssignmentRows(dd.monthly[teacherId][mk].syllabus, currentAssignments, "syl_", () => ({ planned: 0, completed: 0 }));
       const liveRow = visible.find(r => r.id === row.id);
-      if (liveRow) { liveRow.planned = plannedNum; liveRow.completed = completedNum; }
+      if (liveRow) { liveRow.planned = plannedNum; liveRow.completed = completedNum; liveRow.entryDate = entryDate; }
       // Persist the edited current-assignment rows PLUS any orphaned rows
       // untouched — a removed assignment's historical data is never
       // dropped from storage, it just never appears in `visible` again.
@@ -3925,7 +4002,7 @@ function SyllabusEntryPage({ data, mutate, user, navTarget, setNavTarget, regist
       if (changed) {
         logAction(dd, {
           actorName: user?.name, actorRole: user?.role,
-          action: `Syllabus — ${teacherName} · ${row.class} · ${row.subject}`,
+          action: `Syllabus — ${teacherName} · ${row.class} · ${row.subject} (${formatDateDisplay(entryDate)})`,
           previousValue: `Planned ${beforePlanned}, Completed ${beforeCompleted}`,
           newValue: `Planned ${plannedNum}, Completed ${completedNum}`,
         });
@@ -3968,7 +4045,7 @@ function SyllabusEntryPage({ data, mutate, user, navTarget, setNavTarget, regist
       )}
       <div className="table-card table-card-sticky">
         <table>
-          <thead><tr><th>Teacher</th><th>Class</th><th>Subject</th><th>Planned Units</th><th>Completed Units</th><th>Score</th><th>Save</th></tr></thead>
+          <thead><tr><th>Teacher</th><th>Class</th><th>Subject</th><th>Planned Units</th><th>Completed Units</th><th>Entry Date</th><th>Score</th><th>Save</th></tr></thead>
           <tbody>
             {teacherRowGroups.flatMap(({ teacher: t, rows }, gi) => {
               return rows.map((r, i) => {
@@ -3979,6 +4056,12 @@ function SyllabusEntryPage({ data, mutate, user, navTarget, setNavTarget, regist
                 const err = rowErrors[key];
                 const isSaved = !!savedRows[key];
                 const isDirty = !!d;
+                const dateKey = `${mk}::${key}`;
+                const entryDate = entryDates[dateKey] || defaultDateForMonthlyRecord(mk, t, r.entryDate);
+                const dateError = monthlyEntryDateError(mk, t, entryDate);
+                const dateBounds = teacherEntryDateBoundsForMonth(mk, t);
+                const hasEligibleDate = dateBounds.min <= dateBounds.max;
+                const inactiveFrom = !t.deleted ? effectiveInactiveFrom(t) : null;
                 return (
                   // Only the first row of a multi-class teacher's group carries
                   // the `syllabus-row-<teacherId>` id (used by direct
@@ -3988,26 +4071,38 @@ function SyllabusEntryPage({ data, mutate, user, navTarget, setNavTarget, regist
                   // Matches the identical fix already in place on the
                   // Assessment entry page (`assessment-row-${t.id}`, i===0).
                   <tr key={r.id} id={i === 0 ? `syllabus-row-${t.id}` : undefined} className={(gi % 2 ? "teacher-group-alt " : "") + (i === 0 ? "teacher-group-start " : "") + (highlightTeacherId === t.id ? "row-highlighted" : "")}>
-                    <td>{t.name}</td><td>{r.class}</td><td>{r.subject}</td>
+                    <td>
+                      {t.name}
+                      {inactiveFrom && inactiveFrom !== "1970-01-01" && <div className="hint">Deactivated {formatDateDisplay(inactiveFrom)}</div>}
+                    </td><td>{r.class}</td><td>{r.subject}</td>
                     <td><input type="number" min="0" step="1" className="num-input" value={plannedVal}
+                      disabled={isFutureMonth || !hasEligibleDate}
                       onChange={e => handleFieldChange(t.id, r, "planned", e.target.value)} /></td>
                     <td>
                       <input type="number" min="0" step="1" className="num-input" value={completedVal}
+                        disabled={isFutureMonth || !hasEligibleDate}
                         onChange={e => handleFieldChange(t.id, r, "completed", e.target.value)} />
                       {err && <div className="row-error">{err}</div>}
                     </td>
+                    <td>
+                      <input type="date" aria-label={`Syllabus entry date for ${t.name} · ${r.class} · ${r.subject}`}
+                        min={dateBounds.min} max={dateBounds.max} value={entryDate}
+                        disabled={isFutureMonth || !hasEligibleDate}
+                        onChange={e => setEntryDates(dates => ({ ...dates, [dateKey]: e.target.value }))} />
+                      {dateError && <div className="row-error">{dateError}</div>}
+                    </td>
                     <td>{r.planned === 0 && r.completed === 0 ? <span className="hint">Not Evaluated Yet</span> : `${round1(r.planned ? (r.completed / r.planned) * 100 : 0)}%`}</td>
                     <td>
-                      <button type="button" className="btn btn-ghost" disabled={!isDirty || !!err || isFutureMonth}
+                      <button type="button" className="btn btn-ghost" disabled={!isDirty || !!err || !!dateError || isFutureMonth}
                         title={isFutureMonth ? "Syllabus can't be entered in advance for a future month." : undefined}
-                        onClick={() => handleSaveRow(t.id, r, t.name)}>Save</button>
+                        onClick={() => handleSaveRow(t.id, r, t.name, entryDate)}>Save</button>
                       {isSaved && !isDirty && <span className="hint"> Saved ✓</span>}
                     </td>
                   </tr>
                 );
               });
             })}
-            {!teacherRowGroups.length && <tr><td colSpan={7}><EmptyState title="No matching class-subject entries" body="No teacher has a class-subject assignment matching the current filter for this month." /></td></tr>}
+            {!teacherRowGroups.length && <tr><td colSpan={8}><EmptyState title="No matching class-subject entries" body="No teacher has a class-subject assignment matching the current filter for this month." /></td></tr>}
           </tbody>
         </table>
       </div>
@@ -4022,6 +4117,7 @@ function AssessmentEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
   const [mk, setMk] = useState(currentMonthKey());
   const [saved, flash] = useSavedFlash();
   const [manageCriteria, setManageCriteria] = useState(null); // "academic" | "activity" | null
+  const [entryDates, setEntryDates] = useState({});
   const assignedClassTypes = getCoordinatorClassTypes(data, user);
   const [classFilter, setClassFilter] = useState(() => assignedClassTypes.length ? "assigned" : "all");
   useEffect(() => { setClassFilter(assignedClassTypes.length ? "assigned" : "all"); }, [assignedClassTypes.join(",")]);
@@ -4116,9 +4212,10 @@ function AssessmentEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
   // month (so it can still be browsed/previewed), but entry is blocked.
   const isFutureMonth = mk > currentMonthKey();
 
-  function toggleMark(teacherId, rowId, crit) {
+  function toggleMark(teacherId, rowId, crit, entryDate) {
     if (isFutureMonth) return; // validated on save, not just via the disabled checkbox below
     const teacher = data.teachers.find(t => t.id === teacherId);
+    if (monthlyEntryDateError(mk, teacher, entryDate)) return;
     mutate(d => {
       if (!d.monthly[teacherId]) d.monthly[teacherId] = {};
       if (!d.monthly[teacherId][mk]) d.monthly[teacherId][mk] = emptyRecord();
@@ -4139,6 +4236,7 @@ function AssessmentEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
         before = !!rec.assessmentGeneral.marks[crit];
         rec.assessmentGeneral.marks[crit] = !rec.assessmentGeneral.marks[crit];
         rec.assessmentGeneral.touched = true;
+        rec.assessmentGeneral.entryDate = entryDate;
         after = rec.assessmentGeneral.marks[crit];
       } else {
         const draftTeacher = d.teachers.find(t => t.id === teacherId);
@@ -4148,6 +4246,7 @@ function AssessmentEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
           before = !!row.marks[crit];
           row.marks[crit] = !row.marks[crit];
           row.touched = true;
+          row.entryDate = entryDate;
           after = row.marks[crit];
         }
         // Persist the edited current-assignment rows PLUS any orphaned rows
@@ -4157,7 +4256,7 @@ function AssessmentEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
       }
       logAction(d, {
         actorName: user?.name, actorRole: user?.role,
-        action: `Assessment — ${teacher?.name} · ${crit}`,
+        action: `Assessment — ${teacher?.name} · ${crit} (${formatDateDisplay(entryDate)})`,
         previousValue: before ? "Met" : "Not Met",
         newValue: after ? "Met" : "Not Met",
       });
@@ -4179,13 +4278,13 @@ function AssessmentEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
         <h2 style={{ fontSize: 15 }}>Academic Teachers</h2>
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           {isFutureMonth && <span className="hint">{monthLabel(mk)} hasn't started yet — assessment entry opens once the month begins.</span>}
-          {!isFutureMonth && monthHasAnyAssessmentEntry && <span className="hint">Criteria locked for {monthLabel(mk)} — an assessment entry already exists.</span>}
-          <button className="btn btn-ghost" disabled={monthHasAnyAssessmentEntry} title={monthHasAnyAssessmentEntry ? `Assessment criteria are locked for this month because an assessment entry already exists.` : undefined} onClick={() => { if (!monthHasAnyAssessmentEntry) setManageCriteria("academic"); }}>Manage Criteria</button>
+          {user?.role !== "principal" && !isFutureMonth && monthHasAnyAssessmentEntry && <span className="hint">Criteria locked for {monthLabel(mk)} — an assessment entry already exists.</span>}
+          {user?.role !== "principal" && <button className="btn btn-ghost" disabled={monthHasAnyAssessmentEntry} title={monthHasAnyAssessmentEntry ? `Assessment criteria are locked for this month because an assessment entry already exists.` : undefined} onClick={() => { if (!monthHasAnyAssessmentEntry) setManageCriteria("academic"); }}>Manage Criteria</button>}
         </div>
       </div>
       <div className="table-card table-card-sticky">
         <table>
-          <thead><tr><th>Teacher</th><th>Class · Subject</th>{academicHeaderCriteria.map(c => <th key={c}>{c}</th>)}<th>Score</th></tr></thead>
+          <thead><tr><th>Teacher</th><th>Class · Subject</th>{academicHeaderCriteria.map(c => <th key={c}>{c}</th>)}<th>Entry Date</th><th>Score</th></tr></thead>
           <tbody>
             {academicRowGroups.flatMap(({ teacher: t, rows }, gi) => rows.map((r, i) => {
               // The Score column always reflects this MONTH's frozen criteria
@@ -4195,16 +4294,32 @@ function AssessmentEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
               // historical month's percentage never shifts just because the
               // live list changed later.
               const rowCritList = criteriaListFor(data.monthly?.[t.id]?.[mk], t, monthCriteria);
+              const dateKey = `${mk}::${t.id}::${r.id}`;
+              const entryDate = entryDates[dateKey] || defaultDateForMonthlyRecord(mk, t, r.entryDate);
+              const dateError = monthlyEntryDateError(mk, t, entryDate);
+              const dateBounds = teacherEntryDateBoundsForMonth(mk, t);
+              const hasEligibleDate = dateBounds.min <= dateBounds.max;
+              const inactiveFrom = !t.deleted ? effectiveInactiveFrom(t) : null;
               return (
                 <tr key={r.id} id={i === 0 ? `assessment-row-${t.id}` : undefined} className={(gi % 2 ? "teacher-group-alt " : "") + (i === 0 ? "teacher-group-start " : "") + (highlightTeacherId === t.id ? "row-highlighted" : "")}>
-                  <td>{t.name}</td>
+                  <td>
+                    {t.name}
+                    {inactiveFrom && inactiveFrom !== "1970-01-01" && <div className="hint">Deactivated {formatDateDisplay(inactiveFrom)}</div>}
+                  </td>
                   <td>{r.class} · {r.subject}</td>
-                  {rowCritList.map(c => <td key={c}><button className={"check-toggle" + (r.marks[c] ? " on" : "")} onClick={() => toggleMark(t.id, r.id, c)} disabled={isFutureMonth} title={isFutureMonth ? "Assessment can't be entered in advance for a future month." : undefined}>{r.marks[c] ? "✓" : "✕"}</button></td>)}
+                  {rowCritList.map(c => <td key={c}><button className={"check-toggle" + (r.marks[c] ? " on" : "")} onClick={() => toggleMark(t.id, r.id, c, entryDate)} disabled={isFutureMonth || !!dateError} title={dateError || (isFutureMonth ? "Assessment can't be entered in advance for a future month." : undefined)}>{r.marks[c] ? "✓" : "✕"}</button></td>)}
+                  <td>
+                    <input type="date" aria-label={`Assessment entry date for ${t.name} · ${r.class} · ${r.subject}`}
+                      min={dateBounds.min} max={dateBounds.max} value={entryDate}
+                      disabled={isFutureMonth || !hasEligibleDate}
+                      onChange={e => setEntryDates(dates => ({ ...dates, [dateKey]: e.target.value }))} />
+                    {dateError && <div className="row-error">{dateError}</div>}
+                  </td>
                   <td>{!r.touched ? <span className="hint">Not Evaluated Yet</span> : `${assessmentRowPercentage(r, rowCritList)}%`}</td>
                 </tr>
               );
             }))}
-            {!academicRowGroups.length && <tr><td colSpan={academicHeaderCriteria.length + 3}><EmptyState title="No matching class-subject entries" body="No academic teacher has a class-subject assignment matching the current filter for this month." /></td></tr>}
+            {!academicRowGroups.length && <tr><td colSpan={academicHeaderCriteria.length + 4}><EmptyState title="No matching class-subject entries" body="No academic teacher has a class-subject assignment matching the current filter for this month." /></td></tr>}
           </tbody>
         </table>
       </div>
@@ -4214,13 +4329,13 @@ function AssessmentEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
           <div className="page-head">
             <h2 style={{ fontSize: 15 }}>Activity Teachers</h2>
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              {monthHasAnyAssessmentEntry && <span className="hint">Criteria locked for {monthLabel(mk)} — an assessment entry already exists.</span>}
-              <button className="btn btn-ghost" disabled={monthHasAnyAssessmentEntry} title={monthHasAnyAssessmentEntry ? `Assessment criteria are locked for this month because an assessment entry already exists.` : undefined} onClick={() => { if (!monthHasAnyAssessmentEntry) setManageCriteria("activity"); }}>Manage Criteria</button>
+              {user?.role !== "principal" && monthHasAnyAssessmentEntry && <span className="hint">Criteria locked for {monthLabel(mk)} — an assessment entry already exists.</span>}
+              {user?.role !== "principal" && <button className="btn btn-ghost" disabled={monthHasAnyAssessmentEntry} title={monthHasAnyAssessmentEntry ? `Assessment criteria are locked for this month because an assessment entry already exists.` : undefined} onClick={() => { if (!monthHasAnyAssessmentEntry) setManageCriteria("activity"); }}>Manage Criteria</button>}
             </div>
           </div>
           <div className="table-card table-card-sticky">
             <table>
-              <thead><tr><th>Teacher</th><th>Role</th>{activityHeaderCriteria.map(c => <th key={c}>{c}</th>)}<th>Score</th></tr></thead>
+              <thead><tr><th>Teacher</th><th>Role</th>{activityHeaderCriteria.map(c => <th key={c}>{c}</th>)}<th>Entry Date</th><th>Score</th></tr></thead>
               <tbody>
                 {activityTeachers.map((t, ti) => {
                   const monthRec = data.monthly?.[t.id]?.[mk];
@@ -4228,11 +4343,27 @@ function AssessmentEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
                   const generalMarks = rec?.marks || Object.fromEntries(activityCriteria.map(c => [c, false]));
                   const touched = !!rec?.touched;
                   const rowCritList = criteriaListFor(monthRec, t, monthCriteria);
+                  const dateKey = `${mk}::${t.id}::general`;
+                  const entryDate = entryDates[dateKey] || defaultDateForMonthlyRecord(mk, t, rec?.entryDate);
+                  const dateError = monthlyEntryDateError(mk, t, entryDate);
+                  const dateBounds = teacherEntryDateBoundsForMonth(mk, t);
+                  const hasEligibleDate = dateBounds.min <= dateBounds.max;
+                  const inactiveFrom = !t.deleted ? effectiveInactiveFrom(t) : null;
                   return (
                     <tr key={t.id} id={`assessment-row-${t.id}`} className={(ti % 2 ? "teacher-group-alt " : "") + (highlightTeacherId === t.id ? "row-highlighted" : "")}>
-                      <td>{t.name}</td>
+                      <td>
+                        {t.name}
+                        {inactiveFrom && inactiveFrom !== "1970-01-01" && <div className="hint">Deactivated {formatDateDisplay(inactiveFrom)}</div>}
+                      </td>
                       <td>{t.subjects.join(", ") || "Activity"}</td>
-                      {rowCritList.map(c => <td key={c}><button className={"check-toggle" + (generalMarks[c] ? " on" : "")} onClick={() => toggleMark(t.id, null, c)} disabled={isFutureMonth} title={isFutureMonth ? "Assessment can't be entered in advance for a future month." : undefined}>{generalMarks[c] ? "✓" : "✕"}</button></td>)}
+                      {rowCritList.map(c => <td key={c}><button className={"check-toggle" + (generalMarks[c] ? " on" : "")} onClick={() => toggleMark(t.id, null, c, entryDate)} disabled={isFutureMonth || !!dateError} title={dateError || (isFutureMonth ? "Assessment can't be entered in advance for a future month." : undefined)}>{generalMarks[c] ? "✓" : "✕"}</button></td>)}
+                      <td>
+                        <input type="date" aria-label={`Assessment entry date for ${t.name}`}
+                          min={dateBounds.min} max={dateBounds.max} value={entryDate}
+                          disabled={isFutureMonth || !hasEligibleDate}
+                          onChange={e => setEntryDates(dates => ({ ...dates, [dateKey]: e.target.value }))} />
+                        {dateError && <div className="row-error">{dateError}</div>}
+                      </td>
                       <td>{!touched ? <span className="hint">Not Evaluated Yet</span> : `${assessmentRowPercentage({ marks: generalMarks }, rowCritList)}%`}</td>
                     </tr>
                   );
@@ -4422,6 +4553,7 @@ function ClassroomEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
   const [saved, flash] = useSavedFlash();
   const [manageCriteria, setManageCriteria] = useState(false);
   const [newObs, setNewObs] = useState(null);
+  const [editingObsId, setEditingObsId] = useState(null);
   const [obsError, setObsError] = useState("");
   const [deletingObs, setDeletingObs] = useState(null);
   const [initError, setInitError] = useState("");
@@ -4461,26 +4593,55 @@ function ClassroomEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
   }, [navTarget]);
 
   const teacher = data.teachers.find(t => t.id === teacherId);
+  const observationDateBounds = teacherEntryDateBoundsForMonth(mk, teacher);
+  const initiativeDateBounds = teacherEntryDateBoundsForMonth(mk, teacher);
+  const hasEligibleDateInMonth = observationDateBounds.min <= observationDateBounds.max;
   const rec = data.monthly?.[teacherId]?.[mk];
   const observations = rec?.discipline?.observations || [];
 
+  function startEditObservation(obs) {
+    if (monthlyEntryDateError(mk, teacher, obs.date)) return;
+    setEditingObsId(obs.id);
+    setNewObs({ ...obs, ratings: { ...obs.ratings } });
+    setObsError("");
+  }
+
   function addObservation(obs) {
     if (!teacherId) return; // no teacher selected (e.g. filter matches none) — nothing to save against
-    const dateError = teacherEntryDateEligibilityError(teacher, obs.date);
+    const previous = editingObsId ? observations.find(o => o.id === editingObsId) : null;
+    const dateError = monthlyEntryDateError(mk, teacher, previous?.date || obs.date);
     if (dateError) {
       setObsError(`Observation cannot be saved. ${dateError}`);
+      return false;
+    }
+    if (editingObsId && !previous) {
+      setObsError("This observation is no longer available.");
       return false;
     }
     mutate(d => {
       if (!d.monthly[teacherId]) d.monthly[teacherId] = {};
       if (!d.monthly[teacherId][mk]) d.monthly[teacherId][mk] = emptyRecord();
-      d.monthly[teacherId][mk].discipline.observations.push(obs);
-      logAction(d, {
-        actorName: user?.name, actorRole: user?.role,
-        action: `Classroom Observation added — ${teacher?.name} (${formatDateDisplay(obs.date)})`,
-        previousValue: null,
-        newValue: Object.entries(obs.ratings).map(([c, v]) => `${c}: ${v}`).join(", "),
-      });
+      const entries = d.monthly[teacherId][mk].discipline.observations;
+      const newValue = Object.entries(obs.ratings).map(([c, v]) => `${c}: ${v}`).join(", ");
+      if (editingObsId) {
+        const index = entries.findIndex(o => o.id === editingObsId);
+        if (index === -1) return;
+        entries[index] = { ...obs, id: editingObsId, date: previous.date };
+        logAction(d, {
+          actorName: user?.name, actorRole: user?.role,
+          action: `Classroom Observation edited — ${teacher?.name} (${formatDateDisplay(previous.date)})`,
+          previousValue: Object.entries(previous.ratings).map(([c, v]) => `${c}: ${v}`).join(", "),
+          newValue,
+        });
+      } else {
+        entries.push(obs);
+        logAction(d, {
+          actorName: user?.name, actorRole: user?.role,
+          action: `Classroom Observation added — ${teacher?.name} (${formatDateDisplay(obs.date)})`,
+          previousValue: null,
+          newValue,
+        });
+      }
     });
     flash();
     return true;
@@ -4505,20 +4666,24 @@ function ClassroomEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
   // own record rather than overwriting whatever was submitted before.
   const initiativeEntries = rec?.initiative?.entries || [];
   const [draftInit, setDraftInit] = useState({ softboard: 0, participation: 0, remark: "" });
+  const [initiativeDate, setInitiativeDate] = useState("");
   // Null = the form is composing a brand-new entry (existing behavior).
   // Set to an entry's id while that saved entry is being corrected — the
   // same draftInit form is reused for both, so editing an entry populates
   // it with that entry's saved values rather than opening a second form.
   const [editingInitId, setEditingInitId] = useState(null);
   const [deletingInit, setDeletingInit] = useState(null);
+  const editingInitiative = initiativeEntries.find(e => e.id === editingInitId);
   useEffect(() => {
     setDraftInit({ softboard: 0, participation: 0, remark: "" });
+    setInitiativeDate(defaultDateForTeacherMonth(mk, teacher));
     setEditingInitId(null);
     setInitError("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [teacherId, mk]);
+  }, [teacherId, mk, teacher?.inactiveFrom, teacher?.deletedDate, teacher?.joinedDate]);
 
   function startEditInitiative(entry) {
+    if (monthlyEntryDateError(mk, teacher, entry.date)) return;
     setEditingInitId(entry.id);
     setDraftInit({ softboard: entry.softboard, participation: entry.participation, remark: entry.remark || "" });
     setInitError("");
@@ -4531,9 +4696,8 @@ function ClassroomEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
 
   function submitInitiativeEntry() {
     if (!teacherId) return; // no teacher selected (e.g. filter matches none) — nothing to save against
-    const editingEntry = editingInitId ? initiativeEntries.find(e => e.id === editingInitId) : null;
-    const entryDate = editingEntry?.date || defaultDateForTeacherMonth(mk, teacher);
-    const dateError = teacherEntryDateEligibilityError(teacher, entryDate);
+    const entryDate = editingInitiative?.date || initiativeDate;
+    const dateError = monthlyEntryDateError(mk, teacher, entryDate);
     if (dateError) {
       setInitError(`Initiative entry cannot be saved. ${dateError}`);
       return;
@@ -4573,7 +4737,7 @@ function ClassroomEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
         // month, not always today — a Coordinator filling in Initiative for
         // a past month must not have that entry silently recorded under
         // today's (different) month.
-        const entry = { id: uid("init"), date: defaultDateForTeacherMonth(mk, teacher), softboard: draftInit.softboard, participation: draftInit.participation, remark: draftInit.remark };
+        const entry = { id: uid("init"), date: entryDate, softboard: draftInit.softboard, participation: draftInit.participation, remark: draftInit.remark };
         entries.push(entry);
         logAction(d, {
           actorName: user?.name, actorRole: user?.role,
@@ -4628,58 +4792,83 @@ function ClassroomEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
       ) : tab === "observation" ? (
         <>
           <div className="page-head-actions" style={{ marginBottom: 12 }}>
-            <button className="btn btn-ghost" onClick={() => setManageCriteria(true)}>Manage Criteria</button>
-            <button className="btn btn-primary" onClick={() => { setObsError(""); setNewObs({ id: uid("obs"), date: defaultDateForTeacherMonth(mk, teacher), ratings: Object.fromEntries(data.disciplineCriteria.map(c => [c, 3])), remark: "" }); }}>+ Add Observation</button>
+            {user?.role !== "principal" && <button className="btn btn-ghost" onClick={() => setManageCriteria(true)}>Manage Criteria</button>}
+            <button className="btn btn-primary" disabled={!hasEligibleDateInMonth} title={!hasEligibleDateInMonth ? "No eligible active dates remain for this teacher in the selected month." : undefined} onClick={() => { setEditingObsId(null); setObsError(""); setNewObs({ id: uid("obs"), date: defaultDateForTeacherMonth(mk, teacher), ratings: Object.fromEntries(data.disciplineCriteria.map(c => [c, 3])), remark: "" }); }}>+ Add Observation</button>
           </div>
-          {observations.map(o => (
-            <div className="card observation-card" key={o.id}>
-              <div className="observation-head"><b>{formatDateDisplay(o.date)}</b><button className="icon-btn" onClick={() => setDeletingObs(o)} aria-label={`Delete observation from ${formatDateDisplay(o.date)}`}>✕</button></div>
-              <div className="rating-grid">
-                {Object.entries(o.ratings).map(([c, v]) => (
-                  <div key={c} className="rating-row"><span>{c}</span><span className="rating-value">{v} · {RATING_LABELS[v]}</span></div>
-                ))}
+          {observations.map(o => {
+            const obsLockErr = monthlyEntryDateError(mk, teacher, o.date);
+            return (
+              <div className="card observation-card" key={o.id}>
+                <div className="observation-head">
+                  <b>{formatDateDisplay(o.date)}</b>
+                  <div className="row-actions">
+                    <button className="row-action-btn" disabled={!!obsLockErr} title={obsLockErr || undefined} onClick={() => startEditObservation(o)}>Edit</button>
+                    {user?.role !== "principal" && <button className="icon-btn" onClick={() => setDeletingObs(o)} aria-label={`Delete observation from ${formatDateDisplay(o.date)}`}>✕</button>}
+                  </div>
+                </div>
+                <div className="rating-grid">
+                  {Object.entries(o.ratings).map(([c, v]) => (
+                    <div key={c} className="rating-row"><span>{c}</span><span className="rating-value">{v} · {RATING_LABELS[v]}</span></div>
+                  ))}
+                </div>
+                {o.remark && <div className="remark-box">"{o.remark}"</div>}
               </div>
-              {o.remark && <div className="remark-box">"{o.remark}"</div>}
-            </div>
-          ))}
+            );
+          })}
           {!observations.length && <EmptyState title="No observation recorded" body="Add this month's classroom observation for the teacher." />}
         </>
       ) : (
         <>
-          <div className="card">
-            <RatingSlider label="Soft Board Maintenance" value={draftInit.softboard} onChange={v => setDraftInit(s => ({ ...s, softboard: v }))} />
-            <RatingSlider label="Teacher Initiative & Participation" value={draftInit.participation} onChange={v => setDraftInit(s => ({ ...s, participation: v }))} />
-            <textarea className="remark-input" placeholder="Remark (required if either rating is 1 or 2)…" value={draftInit.remark}
-              onChange={e => setDraftInit(s => ({ ...s, remark: e.target.value }))} />
-            {initError && <div className="form-error">{initError}</div>}
-            <div className="modal-actions" style={{ marginTop: 10 }}>
-              {editingInitId && <button className="btn btn-ghost" onClick={cancelEditInitiative}>Cancel</button>}
-              <button className="btn btn-primary" onClick={submitInitiativeEntry}>{editingInitId ? "Update Entry" : "Submit Entry"}</button>
-            </div>
-          </div>
-          <h3 className="section-title">Saved Entries</h3>
-          {initiativeEntries.slice().reverse().map(e => (
-            <div className={"card observation-card" + (editingInitId === e.id ? " row-highlighted" : "")} key={e.id}>
-              <div className="observation-head">
-                <b>{formatDateDisplay(e.date)}</b>
-                <div className="row-actions">
-                  <button className="row-action-btn" onClick={() => startEditInitiative(e)}>Edit</button>
-                  <button className="row-action-btn row-action-btn-danger" onClick={() => setDeletingInit(e)}>Delete</button>
+          {(() => {
+            const activeInitDate = editingInitiative?.date || initiativeDate;
+            const initDateLockErr = activeInitDate ? monthlyEntryDateError(mk, teacher, activeInitDate) : "";
+            return (
+              <div className="card">
+                <label>Date
+                  <input type="date" value={activeInitDate}
+                    min={initiativeDateBounds.min} max={initiativeDateBounds.max}
+                    disabled={!!editingInitId || mk > currentMonthKey() || !hasEligibleDateInMonth}
+                    onChange={e => { setInitiativeDate(e.target.value); setInitError(""); }} />
+                </label>
+                {initDateLockErr && <div className="row-error" style={{ maxWidth: "none", marginTop: 4, marginBottom: 8 }}>{initDateLockErr}</div>}
+                <RatingSlider label="Soft Board Maintenance" value={draftInit.softboard} onChange={v => setDraftInit(s => ({ ...s, softboard: v }))} />
+                <RatingSlider label="Teacher Initiative & Participation" value={draftInit.participation} onChange={v => setDraftInit(s => ({ ...s, participation: v }))} />
+                <textarea className="remark-input" placeholder="Remark (required if either rating is 1 or 2)…" value={draftInit.remark}
+                  onChange={e => setDraftInit(s => ({ ...s, remark: e.target.value }))} />
+                {initError && <div className="form-error">{initError}</div>}
+                <div className="modal-actions" style={{ marginTop: 10 }}>
+                  {editingInitId && <button className="btn btn-ghost" onClick={cancelEditInitiative}>Cancel</button>}
+                  <button className="btn btn-primary" disabled={!!initDateLockErr || !hasEligibleDateInMonth} title={initDateLockErr || undefined} onClick={submitInitiativeEntry}>{editingInitId ? "Update Entry" : "Submit Entry"}</button>
                 </div>
               </div>
-              <div className="rating-grid">
-                <div className="rating-row"><span>Soft Board Maintenance</span><span className="rating-value">{e.softboard} · {RATING_LABELS[e.softboard]}</span></div>
-                <div className="rating-row"><span>Teacher Initiative &amp; Participation</span><span className="rating-value">{e.participation} · {RATING_LABELS[e.participation]}</span></div>
+            );
+          })()}
+          <h3 className="section-title">Saved Entries</h3>
+          {initiativeEntries.slice().reverse().map(e => {
+            const initLockErr = monthlyEntryDateError(mk, teacher, e.date);
+            return (
+              <div className={"card observation-card" + (editingInitId === e.id ? " row-highlighted" : "")} key={e.id}>
+                <div className="observation-head">
+                  <b>{formatDateDisplay(e.date)}</b>
+                  <div className="row-actions">
+                    <button className="row-action-btn" disabled={!!initLockErr} title={initLockErr || undefined} onClick={() => startEditInitiative(e)}>Edit</button>
+                    {user?.role !== "principal" && <button className="row-action-btn row-action-btn-danger" onClick={() => setDeletingInit(e)}>Delete</button>}
+                  </div>
+                </div>
+                <div className="rating-grid">
+                  <div className="rating-row"><span>Soft Board Maintenance</span><span className="rating-value">{e.softboard} · {RATING_LABELS[e.softboard]}</span></div>
+                  <div className="rating-row"><span>Teacher Initiative &amp; Participation</span><span className="rating-value">{e.participation} · {RATING_LABELS[e.participation]}</span></div>
+                </div>
+                {e.remark && <div className="remark-box">"{e.remark}"</div>}
               </div>
-              {e.remark && <div className="remark-box">"{e.remark}"</div>}
-            </div>
-          ))}
+            );
+          })}
           {!initiativeEntries.length && <EmptyState title="No entry recorded" body="Submit this month's Responsibility & Initiative entry for the teacher." />}
         </>
       )}
 
       {newObs && (
-        <Modal title="New Classroom Observation" onClose={() => setNewObs(null)}>
+        <Modal title={editingObsId ? "Edit Classroom Observation" : "New Classroom Observation"} onClose={() => { setNewObs(null); setEditingObsId(null); }}>
           <label>Date
             {/* Restricted to the currently selected month — an observation
                 can never be saved into a different month than the one the
@@ -4687,7 +4876,7 @@ function ClassroomEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
                 same future-date restriction Daily Entry already enforces
                 for attendance: an observation of a lesson that hasn't
                 happened yet can't genuinely exist. */}
-            <input type="date" value={newObs.date} min={teacher?.joinedDate && teacher.joinedDate > mkStart ? teacher.joinedDate : mkStart} max={mkEnd < todayISO() ? mkEnd : todayISO()} onChange={e => { setNewObs(o => ({ ...o, date: e.target.value })); setObsError(""); }} />
+            <input type="date" value={newObs.date} min={observationDateBounds.min} max={observationDateBounds.max} disabled={!!editingObsId} onChange={e => { setNewObs(o => ({ ...o, date: e.target.value })); setObsError(""); }} />
           </label>
           <div className="rating-grid" style={{ marginTop: 12 }}>
             {data.disciplineCriteria.map(c => (
@@ -4700,7 +4889,7 @@ function ClassroomEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
           <textarea className="remark-input" placeholder="Remark (required if any criterion is rated 1 or 2)…" value={newObs.remark} onChange={e => setNewObs(o => ({ ...o, remark: e.target.value }))} />
           {obsError && <div className="form-error">{obsError}</div>}
           <div className="modal-actions">
-            <button className="btn btn-ghost" onClick={() => setNewObs(null)}>Cancel</button>
+            <button className="btn btn-ghost" onClick={() => { setNewObs(null); setEditingObsId(null); }}>Cancel</button>
             <button className="btn btn-primary" onClick={() => {
               if (!newObs.date || newObs.date < mkStart || newObs.date > mkEnd) {
                 setObsError("Observation date must fall within the selected month.");
@@ -4720,8 +4909,8 @@ function ClassroomEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
                 setObsError("A remark is required when any criterion is rated 1 (Very Low) or 2 (Low).");
                 return;
               }
-              if (addObservation(newObs)) setNewObs(null);
-            }}>Save Observation</button>
+              if (addObservation(newObs)) { setNewObs(null); setEditingObsId(null); }
+            }}>{editingObsId ? "Save Changes" : "Save Observation"}</button>
           </div>
         </Modal>
       )}
@@ -4880,13 +5069,23 @@ function defaultDateForTeacherMonth(mk, teacher) {
   if (teacher?.joinedDate && teacher.joinedDate > date && teacher.joinedDate <= end) date = teacher.joinedDate;
   const cutoffs = [
     teacher?.deleted ? (teacher.deletedDate || todayISO()) : null,
-    teacher?.inactiveFrom || null,
+    effectiveInactiveFrom(teacher),
   ].filter(Boolean);
   const firstIneligibleDate = cutoffs.filter(cutoff => cutoff > start && cutoff <= end).sort()[0];
   if (firstIneligibleDate && date >= firstIneligibleDate) {
     const previous = new Date(firstIneligibleDate + "T00:00:00");
     previous.setDate(previous.getDate() - 1);
     date = `${previous.getFullYear()}-${String(previous.getMonth() + 1).padStart(2, "0")}-${String(previous.getDate()).padStart(2, "0")}`;
+  }
+  if (teacher && mk <= currentMonthKey() && monthlyEntryDateError(mk, teacher, date)) {
+    const { min, max } = teacherEntryDateBoundsForMonth(mk, teacher);
+    if (min <= max) {
+      for (let d = new Date(max + "T00:00:00"); ; d.setDate(d.getDate() - 1)) {
+        const candidate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        if (candidate < min) break;
+        if (!monthlyEntryDateError(mk, teacher, candidate)) return candidate;
+      }
+    }
   }
   return date;
 }
@@ -5604,10 +5803,37 @@ function AuditLogPage({ data }) {
 
 /* --------- Settings (shared) --------- */
 
-function SettingsPage({ data, mutate, user }) {
+async function encodeProfilePhoto(file) {
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+    throw new Error("Choose a JPEG, PNG, or WebP image.");
+  }
+  if (file.size > 10 * 1024 * 1024) throw new Error("Choose an image smaller than 10 MB.");
+  if (typeof createImageBitmap !== "function") throw new Error("This browser cannot process profile photos.");
+
+  const image = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, 320 / Math.max(image.width, image.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.width * scale));
+    canvas.height = Math.max(1, Math.round(image.height * scale));
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Could not process this image.");
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    let photo = canvas.toDataURL("image/webp", 0.82);
+    if (photo.length > 500_000) photo = canvas.toDataURL("image/jpeg", 0.72);
+    if (photo.length > 500_000) throw new Error("This image is too detailed to upload. Choose a smaller image.");
+    return photo;
+  } finally {
+    image.close();
+  }
+}
+
+function SettingsPage({ data, mutate, user, onProfilePhotoChange }) {
   const [current, setCurrent] = useState(""); const [next, setNext] = useState(""); const [confirm, setConfirm] = useState("");
   const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
   const [passwordBusy, setPasswordBusy] = useState(false);
+  const [profilePhotoBusy, setProfilePhotoBusy] = useState(false);
+  const [profilePhotoError, setProfilePhotoError] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
   const [cleared, setCleared] = useState(false);
   const [principalEmail, setPrincipalEmail] = useState(data.principal?.email || "");
@@ -5731,6 +5957,40 @@ function SettingsPage({ data, mutate, user }) {
   const profileRecord = user.role === "principal" ? data.principal
     : user.role === "coordinator" ? data.coordinators.find(c => c.id === user.id || c.username === user.username)
     : data.teachers.find(t => t.id === user.id || t.username === user.username);
+  const profilePhoto = BACKEND_MODE ? user.profilePhoto : (profileRecord?.profilePhoto || user.profilePhoto || null);
+  async function saveProfilePhoto(photo) {
+    setProfilePhotoBusy(true);
+    setProfilePhotoError("");
+    try {
+      if (BACKEND_MODE) {
+        await backendRequest("/profile/photo", { method: "PUT", body: JSON.stringify({ photo }) });
+      } else {
+        if (!profileRecord) throw new Error("Your account profile could not be found.");
+        mutate(d => {
+          const record = user.role === "principal" ? d.principal
+            : user.role === "coordinator" ? d.coordinators.find(c => c.id === user.id || c.username === user.username)
+            : d.teachers.find(t => t.id === user.id || t.username === user.username);
+          if (record) record.profilePhoto = photo;
+        });
+      }
+      onProfilePhotoChange(photo);
+    } catch (error) {
+      setProfilePhotoError(error.message || "Could not save your profile photo.");
+    } finally {
+      setProfilePhotoBusy(false);
+    }
+  }
+  async function handleProfilePhotoFile(event) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const photo = await encodeProfilePhoto(file);
+      await saveProfilePhoto(photo);
+    } catch (error) {
+      setProfilePhotoError(error.message || "Could not process this image.");
+    }
+  }
   const profileRows = [
     ["Name", profileRecord?.name || user.name],
     ["Username", profileRecord?.username || user.username],
@@ -5742,6 +6002,18 @@ function SettingsPage({ data, mutate, user }) {
     <div className="page">
       <div className="card" style={{ maxWidth: 460 }}>
         <h3>My Profile</h3>
+        <div className="profile-photo-control">
+          <Avatar name={profileRecord?.name || user.name} photo={profilePhoto} className="avatar-lg" />
+          <div className="profile-photo-actions">
+            <label className="btn btn-ghost">
+              {profilePhotoBusy ? "Saving…" : profilePhoto ? "Change Photo" : "Upload Photo"}
+              <input type="file" accept="image/jpeg,image/png,image/webp" onChange={handleProfilePhotoFile} disabled={profilePhotoBusy} />
+            </label>
+            <span className="hint">Optional · JPEG, PNG, or WebP · max 10 MB</span>
+            {profilePhoto && <button className="row-action-btn row-action-btn-danger" type="button" onClick={() => saveProfilePhoto(null)} disabled={profilePhotoBusy}>Remove Photo</button>}
+          </div>
+          {profilePhotoError && <div className="form-error" role="alert">{profilePhotoError}</div>}
+        </div>
         <dl className="profile-rows">
           {profileRows.map(([label, value]) => (
             <div key={label} className="profile-row"><dt>{label}</dt><dd>{value}</dd></div>
@@ -6242,6 +6514,10 @@ function GlobalStyle() {
       .profile-row:last-child { border-bottom: none; padding-bottom: 0; }
       .profile-row dt { font-size: 12.5px; color: var(--charcoal-soft); font-weight: 500; }
       .profile-row dd { margin: 0; font-size: 14px; color: var(--charcoal); font-weight: 500; text-align: right; overflow-wrap: anywhere; }
+      .profile-photo-control { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 16px; }
+      .profile-photo-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+      .profile-photo-actions input[type="file"] { display: none; }
+      .profile-photo-control > .form-error { flex-basis: 100%; }
       .fp-forgot-row { display: flex; justify-content: flex-end; margin-top: -6px; }
       .fp-link { background: none; border: none; padding: 4px 2px; font-family: 'Inter', sans-serif; font-size: 12.5px; font-weight: 500; color: var(--terracotta); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
       .fp-link:hover:not(:disabled) { color: var(--terracotta-deep); }
@@ -6290,7 +6566,8 @@ function GlobalStyle() {
       .sidebar-foot { position: relative; flex-shrink: 0; border-top: 1px solid var(--beige-deep); padding-top: 14px; margin-top: 10px; }
       .sidebar-foot-leaf { position: absolute; left: -6px; bottom: 54px; width: 46px; height: 46px; color: var(--sage-deep); opacity: .3; transform: rotate(96deg) scaleX(-1); pointer-events: none; }
       .sidebar-user { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; padding: 0 4px; }
-      .avatar { width: 36px; height: 36px; border-radius: 50%; background: var(--lavender); color: var(--cream); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; flex-shrink: 0; }
+      .avatar { width: 36px; height: 36px; border-radius: 50%; background: var(--lavender); color: var(--cream); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; flex-shrink: 0; overflow: hidden; }
+      .avatar img { width: 100%; height: 100%; object-fit: cover; }
       .avatar-lg { width: 46px; height: 46px; font-size: 15px; }
       .sidebar-user-name { font-size: 13px; font-weight: 600; }
       .sidebar-user-role { font-size: 11px; color: var(--charcoal-soft); }

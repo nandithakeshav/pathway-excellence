@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS users (
   email VARCHAR(254) NULL,
   normalized_email VARCHAR(254) NULL,
   firebase_uid VARCHAR(128) NULL,
+  profile_photo MEDIUMTEXT NULL,
   display_name VARCHAR(180) NOT NULL,
   role ENUM('principal', 'coordinator', 'teacher') NOT NULL,
   password_hash VARCHAR(100) NULL,
