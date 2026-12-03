@@ -13,6 +13,7 @@ import { EmailAuthProvider, reauthenticateWithCredential, sendPasswordResetEmail
 const STORAGE_KEY = "pathway_excellence_v1";
 const BACKEND_MODE = import.meta.env.VITE_USE_BACKEND === "true";
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "/api";
+let stateETag = null;
 
 async function backendRequest(path, options = {}) {
   const requestOptions = {
@@ -20,10 +21,16 @@ async function backendRequest(path, options = {}) {
     ...options,
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
   };
-  if (path === "/state") requestOptions.cache = "no-store";
+  if (path === "/state") {
+    requestOptions.cache = "no-store";
+    if (String(requestOptions.method || "GET").toUpperCase() === "PUT" && stateETag) {
+      requestOptions.headers["If-Match"] = stateETag;
+    }
+  }
   const response = await fetch(`${API_BASE_URL}${path}`, requestOptions);
   let payload = {};
   try { payload = await response.json(); } catch { /* non-JSON response */ }
+  if (path === "/state" && response.ok) stateETag = response.headers.get("ETag") || stateETag;
   if (!response.ok || payload.success === false) {
     const error = new Error(payload.message || "The server could not complete that request.");
     error.code = payload.code || "REQUEST_FAILED";
@@ -1055,19 +1062,17 @@ async function loadData() {
   try { await storageWrite(JSON.stringify(seeded)); } catch (e) {}
   return seeded;
 }
-// Returns whether the save actually succeeded, so callers can surface a
-// visible error instead of failing silently. It is false only when neither
-// window.storage nor localStorage could store the data (e.g. quota exceeded
-// or storage blocked) — a successful local save never shows the alert.
+// Returns the save outcome so callers can surface a visible error instead of
+// failing silently. Backend version conflicts are kept distinct for recovery.
 async function saveData(data) {
   try {
-    const ok = await storageWrite(JSON.stringify(data));
+    const ok = await storageWrite(JSON.stringify(data), { throwOnServerError: true });
     if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(ok ? "pathway:data-saved" : "pathway:data-save-failed"));
-    return ok;
+    return { ok, code: ok ? null : "STORAGE_UNAVAILABLE" };
   } catch (e) {
     console.error("save failed", e);
     if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("pathway:data-save-failed"));
-    return false;
+    return { ok: false, code: e.code || "SAVE_FAILED" };
   }
 }
 
@@ -1245,18 +1250,20 @@ function SavedToast({ show }) {
   return <div className="saved-toast"><span className="saved-toast-check">✓</span> Saved successfully</div>;
 }
 
-// Shown only when a save genuinely failed in every available storage (see
-// saveData/storageWrite) — e.g. browser storage full or blocked. Stays until
-// dismissed or until a later save succeeds. Never shown for a successful save.
-function SaveErrorToast({ show, onRetry, onDismiss }) {
+// Stays visible after a failed save until dismissed or a later save succeeds.
+function SaveErrorToast({ show, conflict, onRetry, onReload, onDismiss }) {
   if (!show) return null;
-  const message = BACKEND_MODE
+  const message = conflict
+    ? "This save was blocked because the server data changed or its version is unknown. Nothing was overwritten. Copy any unsaved changes, then reload the latest data."
+    : BACKEND_MODE
     ? "Couldn't save to the server. Check your connection and retry; recent changes may be lost if you refresh."
     : "Couldn't save — browser storage is full or unavailable. Recent changes may be lost if you refresh.";
   return (
     <div className="saved-toast save-error-toast" role="alert">
       <span>⚠ {message}</span>
-      <button type="button" className="save-error-retry" onClick={onRetry}>Retry</button>
+      {conflict
+        ? <button type="button" className="save-error-retry" onClick={onReload}>Reload latest</button>
+        : <button type="button" className="save-error-retry" onClick={onRetry}>Retry</button>}
       <button type="button" className="save-error-dismiss" onClick={onDismiss} aria-label="Dismiss">✕</button>
     </div>
   );
@@ -1853,12 +1860,17 @@ export default function App() {
   // trimmed to free space; the data simply stays in memory and Retry re-saves
   // the CURRENT data.
   const [saveError, setSaveError] = useState(false);
+  const [saveConflict, setSaveConflict] = useState(false);
   function attemptSave() {
     if (BACKEND_MODE && user?.role === "teacher") {
       setSaveError(false);
+      setSaveConflict(false);
       return;
     }
-    saveData(data).then(ok => setSaveError(!ok));
+    saveData(data).then(result => {
+      setSaveError(!result.ok);
+      setSaveConflict(result.code === "STATE_CONFLICT" || result.code === "STATE_VERSION_REQUIRED");
+    });
   }
   useEffect(() => {
     let cancelled = false;
@@ -1916,7 +1928,10 @@ export default function App() {
     if (!data || loading || !savePending.current) return;
     const t = setTimeout(() => {
       savePending.current = false;
-      saveData(data).then(ok => setSaveError(!ok));
+      saveData(data).then(result => {
+        setSaveError(!result.ok);
+        setSaveConflict(result.code === "STATE_CONFLICT" || result.code === "STATE_VERSION_REQUIRED");
+      });
     }, 250);
     return () => clearTimeout(t);
   }, [data]);
@@ -1952,7 +1967,15 @@ export default function App() {
           <RoutedPage role={user.role} active={active} user={user} data={data} mutate={mutate} setActive={guardedSetActive} navTarget={navTarget} setNavTarget={setNavTarget} registerUnsavedGuard={registerUnsavedGuard} onProfilePhotoChange={updateProfilePhoto} />
         </div>
       </main>
-      <SaveErrorToast show={saveError} onRetry={attemptSave} onDismiss={() => setSaveError(false)} />
+      <SaveErrorToast
+        show={saveError}
+        conflict={saveConflict}
+        onRetry={attemptSave}
+        onReload={() => {
+          if (window.confirm("Reload the latest saved data? Unsaved edits on this page will be discarded.")) window.location.reload();
+        }}
+        onDismiss={() => { setSaveError(false); setSaveConflict(false); }}
+      />
       {pendingNav && (
         <Modal title="Unsaved Changes" onClose={stayHere}>
           <p className="page-note">You have unsaved changes. Are you sure you want to leave?</p>

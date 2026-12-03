@@ -61,9 +61,9 @@ Export existing browser data from **Settings → Data Backup** before switching.
 
 ## What this backend does and does not do
 
-The server uses MySQL tables for users, cookie sessions, reset codes, and one application-state JSON snapshot. Role comes from the server session. Principal and Coordinator accounts can save state; Coordinator writes cannot alter Principal/Coordinator account administration or school-wide criteria. Teacher reads are filtered to the signed-in teacher's records and public leaderboard data.
+The server uses MySQL tables for users, cookie sessions, reset codes, and one application-state JSON snapshot. Role comes from the server session. Principal and Coordinator accounts can save state; Coordinator writes cannot alter Principal/Coordinator account administration or school-wide criteria. Teacher reads are filtered to the signed-in teacher's records and public leaderboard data. State writes use ETags to reject stale or unversioned saves rather than overwriting newer school data.
 
-For the deadline, the JSON snapshot centralizes school data across devices and is easier to migrate from the current React model. It is an interim storage model. Before production, split it into normalized teachers, attendance, monthly evaluations, holidays, rewards, and audit-log tables, add optimistic concurrency for concurrent edits, HTTPS hosting, origin/CSRF checks, backup/restore on the database, and a reviewed data migration. Do not expose the local development server to the public internet.
+For the deadline, the JSON snapshot centralizes school data across devices and is easier to migrate from the current React model. It is an interim storage model. Before production, split it into normalized teachers, attendance, monthly evaluations, holidays, rewards, and audit-log tables; configure HTTPS hosting and origin/CSRF checks; add database backup/restore; and complete a reviewed data migration. Do not expose the local development server to the public internet.
 
 ## Railway deployment
 

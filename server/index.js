@@ -610,6 +610,14 @@ app.put("/api/state", authenticate, requireRole("principal", "coordinator"), asy
   try {
     await connection.beginTransaction();
     const previous = await stateRow(connection, { forUpdate: true });
+    if (previous && expectedVersion === null) {
+      await connection.rollback();
+      return result(res, 428, {
+        success: false,
+        code: "STATE_VERSION_REQUIRED",
+        message: "Reload the latest school data before saving.",
+      });
+    }
     if (previous && expectedVersion !== null && expectedVersion !== previous.version) {
       await connection.rollback();
       return result(res, 409, {
