@@ -1077,9 +1077,18 @@ function Sparkle({ style }) { return <span className="sparkle" style={style}>✦
 function Avatar({ name, photo, className = "" }) {
   const initials = (name || "").split(" ").filter(Boolean).map(word => word[0]).slice(0, 2).join("");
   return (
-    <div className={`avatar ${className}`.trim()}>
+    <span className={`avatar ${className}`.trim()}>
       {photo ? <img src={photo} alt="" /> : initials}
-    </div>
+    </span>
+  );
+}
+function TeacherIdentity({ teacher, name, photo, className = "" }) {
+  const displayName = name || teacher?.name || "Teacher";
+  return (
+    <span className={`teacher-identity ${className}`.trim()}>
+      <Avatar name={displayName} photo={photo ?? teacher?.profilePhoto} className="avatar-sm" />
+      <span>{displayName}</span>
+    </span>
   );
 }
 
@@ -1220,9 +1229,9 @@ function Modal({ title, onClose, children, wide }) {
   }, [onClose]);
   return (
     <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={"modal" + (wide ? " modal-wide" : "")} role="dialog" aria-modal="true" aria-label={title}>
+      <div className={"modal" + (wide ? " modal-wide" : "")} role="dialog" aria-modal="true" aria-labelledby={`modal-title-${idRef.current}`}>
         <div className="modal-head">
-          <h3>{title}</h3>
+          <h3 id={`modal-title-${idRef.current}`}>{title}</h3>
           <button className="icon-btn" onClick={onClose} aria-label="Close dialog">✕</button>
         </div>
         <div className="modal-body">{children}</div>
@@ -1699,9 +1708,7 @@ function Topbar({ title, sub, onMenu, lowered }) {
 function TeacherPickerBar({ teachers, teacherId, setTeacherId, mk, setMk, role }) {
   return (
     <div className="picker-bar">
-      <select value={teacherId} onChange={e => setTeacherId(e.target.value)}>
-        {teachers.map(t => <option key={t.id} value={t.id}>{t.name} — {t.subjects.join(", ") || "Activity"}</option>)}
-      </select>
+      <SearchableTeacherSelect teachers={teachers} value={teacherId} onChange={setTeacherId} placeholder="Select teacher…" />
       <MonthNav mk={mk} setMk={setMk} />
     </div>
   );
@@ -1731,8 +1738,7 @@ function SearchableTeacherSelect({ teachers, value, onChange, placeholder }) {
     <div className="searchable-select" ref={boxRef}>
       <button type="button" className="searchable-select-trigger" onClick={() => setOpen(o => !o)} aria-haspopup="listbox" aria-expanded={open}>
         <span className="searchable-select-selected">
-          {selected && <Avatar name={selected.name} photo={selected.profilePhoto} />}
-          {selected ? selected.name : (placeholder || "Select teacher…")}
+          {selected ? <TeacherIdentity teacher={selected} /> : (placeholder || "Select teacher…")}
         </span>
         <span className="searchable-select-caret">▾</span>
       </button>
@@ -1748,8 +1754,8 @@ function SearchableTeacherSelect({ teachers, value, onChange, placeholder }) {
               <button type="button" key={t.id} role="option" aria-selected={t.id === value}
                 className={"searchable-select-option" + (t.id === value ? " selected" : "")}
                 onClick={() => { onChange(t.id); setOpen(false); setQuery(""); }}>
-                <Avatar name={t.name} photo={t.profilePhoto} />
-                <span className="searchable-select-option-text">{t.name} <span className="hint">{t.subjects.join(", ") || "Activity"}</span></span>
+                <TeacherIdentity teacher={t} />
+                <span className="hint">{t.subjects.join(", ") || "Activity"}</span>
               </button>
             ))}
             {!filtered.length && <div className="searchable-select-empty">No matching teacher.</div>}
@@ -2131,7 +2137,7 @@ function PrincipalDashboard({ data, user, setActive }) {
                 <tbody>
                   {incompleteList.map(row => (
                     <tr key={row.teacherId}>
-                      <td>{row.teacherName}</td>
+                      <td><TeacherIdentity teacher={data.teachers.find(t => t.id === row.teacherId)} name={row.teacherName} /></td>
                       <td>
                         <div className="missing-eval-pills">
                           {row.missing.map(c => (
@@ -2171,7 +2177,7 @@ function PrincipalDashboard({ data, user, setActive }) {
             {top.map(s => (
               <div className="mini-row" data-position={s.position} key={s.teacherId}>
                 <span className="mini-rank">{POSITION_MEDAL[s.position]}</span>
-                <span className="mini-name">{s.name}</span>
+                <TeacherIdentity teacher={data.teachers.find(t => t.id === s.teacherId)} name={s.name} className="mini-name" />
                 <span className="mini-score">{s.score}</span>
               </div>
             ))}
@@ -2203,7 +2209,7 @@ function PrincipalDashboard({ data, user, setActive }) {
             <div className="mini-list">
               {needsAttention.map(s => (
                 <div className="mini-row" key={s.t.id}>
-                  <span className="mini-name">{s.t.name}</span>
+                  <TeacherIdentity teacher={s.t} className="mini-name" />
                   <span className="mini-score" style={{ color: "var(--rose-deep)" }}>{s.overall}</span>
                 </div>
               ))}
@@ -2216,7 +2222,7 @@ function PrincipalDashboard({ data, user, setActive }) {
       <div className="card-grid">
         {active.map(t => <TeacherCard key={t.id} teacher={t} rec={data.monthly?.[t.id]?.[mk]} criteria={getMonthCriteria(data, mk)} data={data} mk={mk} onClick={() => setOpenTeacherId(t.id)} />)}
       </div>
-      {openTeacher && <Modal title={openTeacher.name} onClose={() => setOpenTeacherId(null)} wide><TeacherProfileView data={data} teacher={openTeacher} mkDefault={mk} /></Modal>}
+      {openTeacher && <Modal title={<TeacherIdentity teacher={openTeacher} />} onClose={() => setOpenTeacherId(null)} wide><TeacherProfileView data={data} teacher={openTeacher} mkDefault={mk} /></Modal>}
     </div>
   );
 }
@@ -2233,7 +2239,7 @@ function TeachersOverview({ data }) {
           <TeacherCard key={t.id} teacher={t} rec={data.monthly?.[t.id]?.[mk]} criteria={getMonthCriteria(data, mk)} data={data} mk={mk} onClick={() => setOpenId(t.id)} />
         ))}
       </div>
-      {teacher && <Modal title={teacher.name} onClose={() => setOpenId(null)} wide><TeacherProfileView data={data} teacher={teacher} mkDefault={mk} /></Modal>}
+      {teacher && <Modal title={<TeacherIdentity teacher={teacher} />} onClose={() => setOpenId(null)} wide><TeacherProfileView data={data} teacher={teacher} mkDefault={mk} /></Modal>}
     </div>
   );
 }
@@ -2266,7 +2272,7 @@ function TeacherProfileView({ data, teacher, mkDefault }) {
     <div className="profile-view">
       <div className="profile-head">
         <div>
-          <div className="profile-name">{teacher.name}</div>
+          <div className="profile-name"><Avatar name={teacher.name} photo={teacher.profilePhoto} className="avatar-sm" /><span>{teacher.name}</span></div>
           <div className="profile-sub">{teacher.subjects.join(", ") || "Teacher"}</div>
           <div className="profile-classes">{teacher.classes.map(c => <Badge key={c} tone="lavender">{c}</Badge>)}</div>
         </div>
@@ -2610,7 +2616,7 @@ function AttendanceOverview({ data }) {
               // holidays and dates outside the teacher's employment window.
               // (Percentage/points stay exactly as calcAttendance defines them.)
               const daysLogged = Object.keys(att || {}).filter(d => !isHoliday(data.holidays, d) && teachersForDate([t], d).length).length;
-              return <tr key={t.id}><td>{t.name}</td><td>{daysLogged}</td><td>{a.percentage ?? "—"}{a.percentage !== null ? "%" : ""}</td><td>{a.score20}</td></tr>;
+              return <tr key={t.id}><td><TeacherIdentity teacher={t} /></td><td>{daysLogged}</td><td>{a.percentage ?? "—"}{a.percentage !== null ? "%" : ""}</td><td>{a.score20}</td></tr>;
             })}
           </tbody>
         </table>
@@ -2644,7 +2650,7 @@ function SyllabusOverview({ data }) {
               const notEntered = row.planned === 0 && row.completed === 0;
               return (
                 <tr key={row.id}>
-                  <td>{t.name}</td><td>{row.class} · {row.subject}</td>
+                  <td><TeacherIdentity teacher={t} /></td><td>{row.class} · {row.subject}</td>
                   <td>{notEntered ? "—" : row.planned}</td>
                   <td>{notEntered ? "—" : row.completed}</td>
                   <td>{notEntered ? <span className="hint">Not Evaluated Yet</span> : `${round1(row.planned ? (row.completed / row.planned) * 100 : 0)}%`}</td>
@@ -2669,7 +2675,7 @@ function AssessmentOverview({ data }) {
           <tbody>
             {teachersForMonth(data.teachers, mk).map(t => {
               const a = calcAssessment(data.monthly?.[t.id]?.[mk], t, getMonthCriteria(data, mk));
-              return <tr key={t.id}><td>{t.name}</td><td>{a.percentage ?? "—"}{a.percentage !== null ? "%" : ""}</td><td>{a.score25}</td></tr>;
+              return <tr key={t.id}><td><TeacherIdentity teacher={t} /></td><td>{a.percentage ?? "—"}{a.percentage !== null ? "%" : ""}</td><td>{a.score25}</td></tr>;
             })}
           </tbody>
         </table>
@@ -2690,7 +2696,7 @@ function ClassroomOverview({ data }) {
             {teachersForMonth(data.teachers, mk).map(t => {
               const rec = data.monthly?.[t.id]?.[mk];
               const d = calcDiscipline(rec); const i = calcInitiative(rec);
-              return <tr key={t.id}><td>{t.name}</td><td>{d.avgRating ?? "—"}</td><td>{d.score25}</td><td>{i.score5}</td></tr>;
+              return <tr key={t.id}><td><TeacherIdentity teacher={t} /></td><td>{d.avgRating ?? "—"}</td><td>{d.score25}</td><td>{i.score5}</td></tr>;
             })}
           </tbody>
         </table>
@@ -2725,7 +2731,7 @@ function ClubOverview({ data }) {
           <tbody>
             {logGroups.flatMap(({ teacherId, rows }, gi) => rows.map((l, ri) => {
               const t = data.teachers.find(t => t.id === l.teacherId);
-              return <tr key={l.id} className={(gi % 2 ? "teacher-group-alt " : "") + (ri === 0 ? "teacher-group-start" : "")}><td>{t?.name}</td><td>{l.activity}</td><td>{formatDateDisplay(l.date)}</td><td>{l.status === "conducted" ? <Badge tone="sage">✓ Conducted</Badge> : <Badge tone="rose">✕ Not Conducted</Badge>}</td><td>{l.remark || "—"}</td></tr>;
+              return <tr key={l.id} className={(gi % 2 ? "teacher-group-alt " : "") + (ri === 0 ? "teacher-group-start" : "")}><td>{t ? <TeacherIdentity teacher={t} /> : "—"}</td><td>{l.activity}</td><td>{formatDateDisplay(l.date)}</td><td>{l.status === "conducted" ? <Badge tone="sage">✓ Conducted</Badge> : <Badge tone="rose">✕ Not Conducted</Badge>}</td><td>{l.remark || "—"}</td></tr>;
             }))}
             {!logs.length && <tr><td colSpan={5}><EmptyState title="No club activity logged" body="Nothing recorded for this month yet." /></td></tr>}
           </tbody>
@@ -2844,7 +2850,7 @@ function CoordinatorDashboard({ data, mutate, user, setActive, setNavTarget }) {
                 <tbody>
                   {incompleteList.map(row => (
                     <tr key={row.teacherId}>
-                      <td><div className="teacher-name-cell"><Avatar name={row.teacherName} photo={data.teachers.find(t => t.id === row.teacherId)?.profilePhoto} /><span>{row.teacherName}</span></div></td>
+                      <td><TeacherIdentity teacher={data.teachers.find(t => t.id === row.teacherId)} name={row.teacherName} /></td>
                       <td>
                         <div className="missing-eval-pills">
                           {row.missing.map(c => (
@@ -2890,7 +2896,7 @@ function CoordinatorDashboard({ data, mutate, user, setActive, setNavTarget }) {
             <div className="mini-list">
               {needsAttentionList.length === 0 && <EmptyState title="All good" body="No teacher below 50 this month." />}
               {needsAttentionList.map(x => (
-                <div className="mini-row" key={x.t.id}><Avatar name={x.t.name} photo={x.t.profilePhoto} /><span className="mini-name">{x.t.name}</span><span className="mini-score" style={{ color: "var(--rose-deep)" }}>{x.overall}</span></div>
+                <div className="mini-row" key={x.t.id}><TeacherIdentity teacher={x.t} className="mini-name" /><span className="mini-score" style={{ color: "var(--rose-deep)" }}>{x.overall}</span></div>
               ))}
             </div>
           </div>
@@ -2934,7 +2940,7 @@ function CoordinatorDashboard({ data, mutate, user, setActive, setNavTarget }) {
               <div className="mini-list mini-list-medals">
                 {liveTop3.map(s => {
                   const teacher = data.teachers.find(t => t.id === s.teacherId);
-                  return <div className="mini-row" data-position={s.position} key={s.teacherId}><span className="mini-rank">{POSITION_MEDAL[s.position]}</span><Avatar name={s.name} photo={teacher?.profilePhoto} /><span className="mini-name">{s.name}</span><span className="mini-score">{s.score}</span></div>;
+                  return <div className="mini-row" data-position={s.position} key={s.teacherId}><span className="mini-rank">{POSITION_MEDAL[s.position]}</span><TeacherIdentity teacher={teacher} name={s.name} className="mini-name" /><span className="mini-score">{s.score}</span></div>;
                 })}
               </div>
             ) : (
@@ -3060,7 +3066,7 @@ function TeacherManagementPage({ data, mutate, user }) {
             <tbody>
               {activeList.map(t => (
                 <tr key={t.id}>
-                  <td><div className="teacher-name-cell"><Avatar name={t.name} photo={t.profilePhoto} /><span>{t.name}</span></div></td>
+                  <td><TeacherIdentity teacher={t} /></td>
                   <td>{t.subjects.join(", ") || "—"}</td>
                   <td>{t.classes.join(", ") || "—"}</td>
                   <td>{t.username}</td>
@@ -3086,7 +3092,7 @@ function TeacherManagementPage({ data, mutate, user }) {
             <tbody>
               {archivedList.map(t => (
                 <tr key={t.id}>
-                  <td><div className="teacher-name-cell"><Avatar name={t.name} photo={t.profilePhoto} /><span>{t.name}</span></div></td>
+                  <td><TeacherIdentity teacher={t} /></td>
                   <td>{t.subjects.join(", ") || "—"}</td>
                   <td>{t.classes.join(", ") || "—"}</td>
                   <td>{t.username}</td>
@@ -3104,7 +3110,7 @@ function TeacherManagementPage({ data, mutate, user }) {
       {deleting && (
         <Modal title="Delete Teacher" onClose={() => setDeleting(null)}>
           <p style={{ margin: "0 0 14px", fontSize: 13.5, lineHeight: 1.6 }}>
-            Delete <b>{deleting.name}</b>? They will move to Archived Teachers and be removed from the active list, new attendance/syllabus/assessment/observation/club entries, dashboards, and leaderboards from today ({formatDateDisplay(todayISO())}) onward.
+            Delete <TeacherIdentity teacher={deleting} />? They will move to Archived Teachers and be removed from the active list, new attendance/syllabus/assessment/observation/club entries, dashboards, and leaderboards from today ({formatDateDisplay(todayISO())}) onward.
           </p>
           <p style={{ margin: "0 0 14px", fontSize: 13.5, lineHeight: 1.6, color: "var(--charcoal-soft)" }}>
             Their existing attendance, scores, factor-wise evaluations, remarks, assignments, club records, and leaderboard/reward history remain fully preserved and will still appear in historical reports for the period they were active.
@@ -3249,7 +3255,7 @@ function TeacherEditModal({ data, teacher, onClose, onSave }) {
   }
 
   return (
-    <Modal title={isNew ? "Add Teacher" : "Edit Teacher"} onClose={requestClose} wide>
+    <Modal title={isNew ? "Add Teacher" : <>Edit Teacher — <TeacherIdentity teacher={teacher} /></>} onClose={requestClose} wide>
       <div className="form-grid">
         <label>Teacher Name<input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder="e.g. Ayesha Khan" /></label>
         <label>Username<input value={form.username} onChange={e => setForm(f => ({ ...f, username: e.target.value }))} placeholder="e.g. ayesha.khan" /></label>
@@ -3480,7 +3486,7 @@ function AttendanceOverviewPage({ data, mutate, user, navTarget, setNavTarget })
       </div>
 
       <div className="card">
-        <h3>{monthLabel(mk)} — {teacher?.name}</h3>
+        <h3>{monthLabel(mk)} — {teacher && <TeacherIdentity teacher={teacher} />}</h3>
         {teacher?.deleted && <p className="page-note">This teacher was removed on {formatDateDisplay(teacher.deletedDate)}. Days on or after that date are locked; earlier records are preserved.</p>}
         {!teacher?.deleted && effectiveInactiveFrom(teacher) && (
           <p className="page-note">
@@ -3756,7 +3762,7 @@ function DailyEntryPage({ data, mutate, user, registerUnsavedGuard, reportUnsave
             return (
               <div className="daily-entry-row" key={t.id}>
                 <div className="daily-entry-teacher">
-                  <span className="daily-entry-teacher-name">{t.name}</span>
+                  <TeacherIdentity teacher={t} className="daily-entry-teacher-name" />
                   <span className="daily-entry-teacher-sub">{t.subjects.join(", ") || "Activity"}</span>
                 </div>
                 {/* Narrow screens: one compact, touch-friendly dropdown with all
@@ -3801,8 +3807,9 @@ function DailyEntryPage({ data, mutate, user, registerUnsavedGuard, reportUnsave
           {holidayConflicts.length ? (
             <>
               <p className="page-note">
-                {holidayConflicts.length} teacher{holidayConflicts.length === 1 ? "" : "s"} already {holidayConflicts.length === 1 ? "has" : "have"} an attendance entry saved for {formatDateDisplay(date)}: <b>{holidayConflicts.map(t => t.name).join(", ")}</b>.
+                {holidayConflicts.length} teacher{holidayConflicts.length === 1 ? "" : "s"} already {holidayConflicts.length === 1 ? "has" : "have"} an attendance entry saved for {formatDateDisplay(date)}:
               </p>
+              <div className="teacher-identities-inline">{holidayConflicts.map(t => <TeacherIdentity key={t.id} teacher={t} />)}</div>
               <p className="page-note">Clear {holidayConflicts.length === 1 ? "that entry" : "those entries"} first (in Attendance Overview or by clearing it here), then mark the holiday — existing attendance is never overwritten automatically.</p>
               <div className="modal-actions">
                 <button className="btn btn-primary" onClick={() => setConfirmHoliday(false)}>Okay</button>
@@ -4081,7 +4088,7 @@ function SyllabusEntryPage({ data, mutate, user, navTarget, setNavTarget, regist
                   // Assessment entry page (`assessment-row-${t.id}`, i===0).
                   <tr key={r.id} id={i === 0 ? `syllabus-row-${t.id}` : undefined} className={(gi % 2 ? "teacher-group-alt " : "") + (i === 0 ? "teacher-group-start " : "") + (highlightTeacherId === t.id ? "row-highlighted" : "")}>
                     <td>
-                      {t.name}
+                      <TeacherIdentity teacher={t} />
                       {inactiveFrom && inactiveFrom !== "1970-01-01" && <div className="hint">Deactivated {formatDateDisplay(inactiveFrom)}</div>}
                     </td><td>{r.class}</td><td>{r.subject}</td>
                     <td><input type="number" min="0" step="1" className="num-input" value={plannedVal}
@@ -4312,7 +4319,7 @@ function AssessmentEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
               return (
                 <tr key={r.id} id={i === 0 ? `assessment-row-${t.id}` : undefined} className={(gi % 2 ? "teacher-group-alt " : "") + (i === 0 ? "teacher-group-start " : "") + (highlightTeacherId === t.id ? "row-highlighted" : "")}>
                   <td>
-                    {t.name}
+                    <TeacherIdentity teacher={t} />
                     {inactiveFrom && inactiveFrom !== "1970-01-01" && <div className="hint">Deactivated {formatDateDisplay(inactiveFrom)}</div>}
                   </td>
                   <td>{r.class} · {r.subject}</td>
@@ -4361,7 +4368,7 @@ function AssessmentEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
                   return (
                     <tr key={t.id} id={`assessment-row-${t.id}`} className={(ti % 2 ? "teacher-group-alt " : "") + (highlightTeacherId === t.id ? "row-highlighted" : "")}>
                       <td>
-                        {t.name}
+                        <TeacherIdentity teacher={t} />
                         {inactiveFrom && inactiveFrom !== "1970-01-01" && <div className="hint">Deactivated {formatDateDisplay(inactiveFrom)}</div>}
                       </td>
                       <td>{t.subjects.join(", ") || "Activity"}</td>
@@ -4927,7 +4934,7 @@ function ClassroomEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
       {deletingObs && (
         <Modal title="Delete Observation" onClose={() => setDeletingObs(null)}>
           <p style={{ margin: "0 0 18px", fontSize: 13.5, lineHeight: 1.6 }}>
-            Delete the classroom observation for <b>{teacher?.name}</b> dated <b>{formatDateDisplay(deletingObs.date)}</b>? This will permanently remove its ratings{deletingObs.remark ? " and remark" : ""}. This cannot be undone.
+            Delete the classroom observation for <TeacherIdentity teacher={teacher} /> dated <b>{formatDateDisplay(deletingObs.date)}</b>? This will permanently remove its ratings{deletingObs.remark ? " and remark" : ""}. This cannot be undone.
           </p>
           <div className="modal-actions">
             <button className="btn btn-ghost" onClick={() => setDeletingObs(null)}>Cancel</button>
@@ -4938,7 +4945,7 @@ function ClassroomEntryPage({ data, mutate, user, navTarget, setNavTarget }) {
       {deletingInit && (
         <Modal title="Delete Initiative Entry" onClose={() => setDeletingInit(null)}>
           <p style={{ margin: "0 0 18px", fontSize: 13.5, lineHeight: 1.6 }}>
-            Delete the Responsibility &amp; Initiative entry for <b>{teacher?.name}</b> dated <b>{formatDateDisplay(deletingInit.date)}</b>? This will permanently remove its ratings{deletingInit.remark ? " and remark" : ""}. This cannot be undone.
+            Delete the Responsibility &amp; Initiative entry for <TeacherIdentity teacher={teacher} /> dated <b>{formatDateDisplay(deletingInit.date)}</b>? This will permanently remove its ratings{deletingInit.remark ? " and remark" : ""}. This cannot be undone.
           </p>
           <div className="modal-actions">
             <button className="btn btn-ghost" onClick={() => setDeletingInit(null)}>Cancel</button>
@@ -5203,7 +5210,7 @@ function ClubEntryPage({ data, mutate, user }) {
               const t = data.teachers.find(t => t.id === l.teacherId);
               return (
                 <tr key={l.id} className={(gi % 2 ? "teacher-group-alt " : "") + (ri === 0 ? "teacher-group-start" : "")}>
-                  <td>{t?.name}</td><td>{l.activity}</td><td>{formatDateDisplay(l.date)}</td>
+                  <td>{t ? <TeacherIdentity teacher={t} /> : "—"}</td><td>{l.activity}</td><td>{formatDateDisplay(l.date)}</td>
                   <td><button className={"check-toggle" + (l.status === "conducted" ? " on" : "")} onClick={() => toggleStatus(l.id)}>{l.status === "conducted" ? "✓ Conducted" : "✕ Not Conducted"}</button></td>
                   <td><input className="remark-cell" defaultValue={l.remark} onBlur={e => updateRemark(l.id, e.target.value)} placeholder="Optional remark" /></td>
                   <td><button className="icon-btn" onClick={() => setDeletingLog(l)} aria-label={`Delete club activity entry for ${t?.name || "teacher"}`}>✕</button></td>
@@ -5235,9 +5242,12 @@ function ClubEntryPage({ data, mutate, user }) {
             <div className="log-activity-form">
               <label>
                 <span className="log-activity-label">Teacher</span>
-                <select value={newLog.teacherId} onChange={e => { setNewLog(l => ({ ...l, teacherId: e.target.value })); setNewLogError(""); }}>
-                  {dateEligible.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
-                </select>
+                <SearchableTeacherSelect
+                  teachers={dateEligible}
+                  value={newLog.teacherId}
+                  onChange={teacherId => { setNewLog(l => ({ ...l, teacherId })); setNewLogError(""); }}
+                  placeholder="Select teacher…"
+                />
                 {!dateEligible.length && <div className="row-error" style={{ maxWidth: "none" }}>No teacher is eligible for this date.</div>}
               </label>
               <label>
@@ -5362,7 +5372,7 @@ function LeaderboardRewardPage({ data, mutate, user }) {
           <p className="page-note">Ranking is based only on {monthLabel(mk)}'s performance and stays hidden from teachers until released.</p>
           <div className="mini-list mini-list-medals">
             {preview.map(s => (
-              <div className="mini-row" data-position={s.position} key={s.teacherId}><span className="mini-rank">{POSITION_MEDAL[s.position]}</span><span className="mini-name">{s.name}</span><span className="mini-score">{s.score}</span></div>
+              <div className="mini-row" data-position={s.position} key={s.teacherId}><span className="mini-rank">{POSITION_MEDAL[s.position]}</span><TeacherIdentity teacher={data.teachers.find(t => t.id === s.teacherId)} name={s.name} className="mini-name" /><span className="mini-score">{s.score}</span></div>
             ))}
             {!preview.length && <EmptyState title="No teachers scored yet" body="Enter this month's evaluations first." />}
           </div>
@@ -5453,7 +5463,7 @@ function ReportsPage({ data }) {
   const factorRows = active.map(t => {
     const rec = data.monthly?.[t.id]?.[mk];
     const { factors } = calcOverall(rec, t, getMonthCriteria(data, mk), data, mk);
-    return { id: t.id, name: t.name, score: factorScoreOf(factors, activeFactor.key), complete: isFactorComplete(rec, t, activeFactor.key, data, mk) };
+    return { id: t.id, name: t.name, profilePhoto: t.profilePhoto, score: factorScoreOf(factors, activeFactor.key), complete: isFactorComplete(rec, t, activeFactor.key, data, mk) };
   });
 
   // --- Individual Teacher Performance Report: exactly one teacher, all factors ---
@@ -5477,7 +5487,7 @@ function ReportsPage({ data }) {
     const rec = data.monthly?.[t.id]?.[mk];
     const { overall, factors, evaluated } = calcOverall(rec, t, getMonthCriteria(data, mk), data, mk);
     return {
-      id: t.id, name: t.name, subjects: t.subjects.join("/"),
+      id: t.id, name: t.name, profilePhoto: t.profilePhoto, subjects: t.subjects.join("/"),
       attendance: isFactorComplete(rec, t, "attendance", data, mk) ? factors.attendance.score20 : null,
       syllabus: isFactorComplete(rec, t, "syllabus", data, mk) ? factors.syllabus.score25 : null,
       assessment: isFactorComplete(rec, t, "assessment", data, mk) ? factors.assessment.score25 : null,
@@ -5511,7 +5521,7 @@ function ReportsPage({ data }) {
       return { rec, m, calc: calcOverall(rec, t, getMonthCriteria(data, m), data, m) };
     });
     const evaluatedEntries = monthEntries.filter(e => e.calc.evaluated);
-    if (!evaluatedEntries.length) return { id: t.id, name: t.name, monthsEvaluated: 0, attendance: null, syllabus: null, assessment: null, discipline: null, initiative: null, overall: null };
+    if (!evaluatedEntries.length) return { id: t.id, name: t.name, profilePhoto: t.profilePhoto, monthsEvaluated: 0, attendance: null, syllabus: null, assessment: null, discipline: null, initiative: null, overall: null };
     const avgFactor = (key) => {
       const complete = monthEntries.filter(e => isFactorComplete(e.rec, t, key, data, e.m));
       return complete.length ? round1(complete.reduce((a, e) => a + factorScoreOf(e.calc.factors, key), 0) / complete.length) : null;
@@ -5519,6 +5529,7 @@ function ReportsPage({ data }) {
     return {
       id: t.id,
       name: t.name,
+      profilePhoto: t.profilePhoto,
       monthsEvaluated: evaluatedEntries.length,
       attendance: avgFactor("attendance"),
       syllabus: avgFactor("syllabus"),
@@ -5659,9 +5670,7 @@ function ReportsPage({ data }) {
             </select>
           )}
           {type === "individual" && (
-            <select value={teacherId} onChange={e => setTeacherId(e.target.value)}>
-              {active.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
-            </select>
+            <SearchableTeacherSelect teachers={active} value={teacherId} onChange={setTeacherId} placeholder="Select teacher…" />
           )}
           {type === "term" && (
             <select value={termSpan} onChange={e => setTermSpan(Number(e.target.value))}>
@@ -5695,7 +5704,7 @@ function ReportsPage({ data }) {
           <table>
             <thead><tr><th>Teacher</th><th>Subjects</th><th>Attendance</th><th>Syllabus</th><th>Assessment</th><th>Discipline</th><th>Initiative</th><th>Overall</th><th>Status</th></tr></thead>
             <tbody>
-              {rows.map(r => <tr key={r.id}><td>{r.name}</td><td>{r.subjects}</td><td>{r.attendance !== null ? `${r.attendance}/20` : "—"}</td><td>{r.syllabus !== null ? `${r.syllabus}/25` : "—"}</td><td>{r.assessment !== null ? `${r.assessment}/25` : "—"}</td><td>{r.discipline !== null ? `${r.discipline}/25` : "—"}</td><td>{r.initiative !== null ? `${r.initiative}/5` : "—"}</td><td><b>{r.overall}</b></td><td>{r.evaluated ? <Badge tone="sage">Evaluated</Badge> : <Badge tone="terracotta">In Progress</Badge>}</td></tr>)}
+              {rows.map(r => <tr key={r.id}><td><TeacherIdentity name={r.name} photo={r.profilePhoto} /></td><td>{r.subjects}</td><td>{r.attendance !== null ? `${r.attendance}/20` : "—"}</td><td>{r.syllabus !== null ? `${r.syllabus}/25` : "—"}</td><td>{r.assessment !== null ? `${r.assessment}/25` : "—"}</td><td>{r.discipline !== null ? `${r.discipline}/25` : "—"}</td><td>{r.initiative !== null ? `${r.initiative}/5` : "—"}</td><td><b>{r.overall}</b></td><td>{r.evaluated ? <Badge tone="sage">Evaluated</Badge> : <Badge tone="terracotta">In Progress</Badge>}</td></tr>)}
             </tbody>
           </table>
         </div>
@@ -5706,7 +5715,7 @@ function ReportsPage({ data }) {
           <table>
             <thead><tr><th>Teacher</th><th>{activeFactor.label} Score</th></tr></thead>
             <tbody>
-              {factorRows.map(r => <tr key={r.id}><td>{r.name}</td><td>{r.complete ? <><b>{r.score}</b> / {activeFactor.max}</> : "—"}</td></tr>)}
+              {factorRows.map(r => <tr key={r.id}><td><TeacherIdentity name={r.name} photo={r.profilePhoto} /></td><td>{r.complete ? <><b>{r.score}</b> / {activeFactor.max}</> : "—"}</td></tr>)}
               {!factorRows.length && <tr><td colSpan={2}><EmptyState title="No teachers found" body="Add active teachers in Teacher Management to see this report." /></td></tr>}
             </tbody>
           </table>
@@ -5717,7 +5726,7 @@ function ReportsPage({ data }) {
         selectedTeacher ? (
           <div className="table-card">
             <div style={{ padding: "18px 20px 4px" }}>
-              <h3 style={{ margin: 0 }}>{selectedTeacher.name}</h3>
+              <h3 style={{ margin: 0 }}><TeacherIdentity teacher={selectedTeacher} /></h3>
               <div className="page-note" style={{ margin: "4px 0 0" }}>{monthLabel(mk)}</div>
             </div>
             <table>
@@ -5758,7 +5767,7 @@ function ReportsPage({ data }) {
             <tbody>
               {termRows.map(r => (
                 <tr key={r.id}>
-                  <td>{r.name}</td>
+                  <td><TeacherIdentity name={r.name} photo={r.profilePhoto} /></td>
                   <td>{r.monthsEvaluated} / {termSpan}</td>
                   <td>{r.attendance ?? "—"}{r.attendance !== null ? "/20" : ""}</td>
                   <td>{r.syllabus ?? "—"}{r.syllabus !== null ? "/25" : ""}</td>
@@ -6108,7 +6117,7 @@ function TeacherDashboard({ data, teacher }) {
         <span className="hero-sparkle hero-sparkle-2">✧</span>
         <span className="hero-sparkle hero-sparkle-3">✦</span>
         <div>
-          <div className="hero-eyebrow">Welcome back, {teacher.name.split(" ")[0]} ✨</div>
+          <div className="hero-eyebrow">Welcome back, <TeacherIdentity name={teacher.name.split(" ")[0]} photo={teacher.profilePhoto} /> ✨</div>
           <h2>Here's your performance snapshot.</h2>
         </div>
         <div className="hero-badge">{monthLabel(mk)}</div>
@@ -6133,7 +6142,7 @@ function TeacherDashboard({ data, teacher }) {
               <div className="card">
                 <h3>🏆 This Month's Leaderboard</h3>
                 <div className="mini-list mini-list-medals">
-                  {liveTop3.map(s => <div className="mini-row" data-position={s.position} key={s.teacherId}><span className="mini-rank">{POSITION_MEDAL[s.position]}</span><span className="mini-name">{s.name}</span><span className="mini-score">{s.score}</span></div>)}
+                  {liveTop3.map(s => <div className="mini-row" data-position={s.position} key={s.teacherId}><span className="mini-rank">{POSITION_MEDAL[s.position]}</span><TeacherIdentity teacher={data.teachers.find(t => t.id === s.teacherId)} name={s.name} className="mini-name" /><span className="mini-score">{s.score}</span></div>)}
                 </div>
               </div>
             </div>
@@ -6164,7 +6173,7 @@ function TeacherProfilePage({ teacher }) {
       <div className="card profile-view">
         <div className="profile-head">
           <div>
-            <div className="profile-name">{teacher.name}</div>
+            <div className="profile-name"><Avatar name={teacher.name} photo={teacher.profilePhoto} className="avatar-sm" /><span>{teacher.name}</span></div>
             <div className="profile-sub">{teacher.subjects.join(", ") || "Teacher"}</div>
             <div className="profile-classes">{teacher.classes.length ? teacher.classes.map(c => <Badge key={c} tone="lavender">{c}</Badge>) : <span className="hint">No classes assigned</span>}</div>
           </div>
@@ -6392,7 +6401,7 @@ function TeacherLeaderboardPage({ data, teacher }) {
           <div className="mini-list mini-list-medals">
             {publicTop3.map(s => (
               <div className={"mini-row" + (s.teacherId === teacher.id ? " mini-row-self" : "")} data-position={s.position} key={s.teacherId}>
-                <span className="mini-rank">{POSITION_MEDAL[s.position]}</span><span className="mini-name">{s.name}</span><span className="mini-score">{s.score}</span>
+                <span className="mini-rank">{POSITION_MEDAL[s.position]}</span><TeacherIdentity teacher={data.teachers.find(t => t.id === s.teacherId)} name={s.name} className="mini-name" /><span className="mini-score">{s.score}</span>
               </div>
             ))}
           </div>
@@ -6577,7 +6586,9 @@ function GlobalStyle() {
       .sidebar-user { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; padding: 0 4px; }
       .avatar { width: 36px; height: 36px; border-radius: 50%; background: var(--lavender); color: var(--cream); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; flex-shrink: 0; overflow: hidden; }
       .avatar img { width: 100%; height: 100%; object-fit: cover; }
-      .teacher-name-cell { display: flex; align-items: center; gap: 10px; }
+      .avatar-sm { width: 28px; height: 28px; font-size: 10px; }
+      .teacher-identity { display: inline-flex; align-items: center; gap: 8px; vertical-align: middle; }
+      .teacher-identities-inline { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 0 14px; }
       .avatar-lg { width: 46px; height: 46px; font-size: 15px; }
       .sidebar-user-name { font-size: 13px; font-weight: 600; }
       .sidebar-user-role { font-size: 11px; color: var(--charcoal-soft); }
@@ -6824,7 +6835,6 @@ function GlobalStyle() {
       .searchable-select-search:focus { border-color: var(--terracotta); box-shadow: 0 0 0 3px rgba(103,6,38,0.14); }
       .searchable-select-options { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
       .searchable-select-option { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: none; border: none; border-radius: 8px; padding: 7px 9px; font-size: 13px; color: var(--charcoal); cursor: pointer; }
-      .searchable-select-option-text { display: flex; align-items: baseline; gap: 6px; }
       .searchable-select-option:hover { background: var(--sage); }
       .searchable-select-option.selected { background: var(--sage); font-weight: 600; }
       .searchable-select-empty { padding: 8px 9px; font-size: 12.5px; color: var(--charcoal-soft); }
@@ -6844,7 +6854,7 @@ function GlobalStyle() {
       /* ---------- profile ---------- */
       .profile-view { display: flex; flex-direction: column; gap: 20px; }
       .profile-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-      .profile-name { font-family: 'Fraunces', serif; font-size: 21px; font-weight: 600; color: var(--charcoal); }
+      .profile-name { display: flex; align-items: center; gap: 8px; font-family: 'Fraunces', serif; font-size: 21px; font-weight: 600; color: var(--charcoal); }
       .profile-sub { font-size: 13px; color: var(--charcoal-soft); margin: 4px 0 10px; }
       .profile-classes { display: flex; gap: 6px; flex-wrap: wrap; }
       .profile-score-row { display: flex; align-items: center; gap: 30px; flex-wrap: wrap; }

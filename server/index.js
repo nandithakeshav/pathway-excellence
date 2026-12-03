@@ -568,7 +568,7 @@ app.get("/api/state", authenticate, async (req, res, next) => {
     const row = await stateRow();
     if (!row) return result(res, 503, { success: false, code: "STATE_NOT_INITIALIZED", message: "The school state has not been initialized. Run npm run db:init." });
     let state = withoutPasswords(row.state);
-    if (req.user.role === "coordinator") {
+    if (req.user.role === "principal" || req.user.role === "coordinator") {
       const [teacherAccounts] = await pool.execute(
         "SELECT entity_id, profile_photo FROM users WHERE role='teacher' AND profile_photo IS NOT NULL",
       );
@@ -579,7 +579,10 @@ app.get("/api/state", authenticate, async (req, res, next) => {
       }));
     } else if (req.user.role === "teacher") {
       const teacherId = req.user.entity_id;
-      state.teachers = (state.teachers || []).map(teacher => teacher.id === teacherId ? teacher : {
+      state.teachers = (state.teachers || []).map(teacher => teacher.id === teacherId ? {
+        ...teacher,
+        profilePhoto: req.user.profile_photo || null,
+      } : {
         id: teacher.id, name: teacher.name, role: teacher.role, active: teacher.active, deleted: teacher.deleted,
         joinedDate: teacher.joinedDate, inactiveFrom: teacher.inactiveFrom, leftDate: teacher.leftDate,
         classes: [], subjects: [], assignments: [], clubActivitiesAssigned: [], email: "", username: "",
