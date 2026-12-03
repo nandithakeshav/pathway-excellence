@@ -15,11 +15,13 @@ const BACKEND_MODE = import.meta.env.VITE_USE_BACKEND === "true";
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "/api";
 
 async function backendRequest(path, options = {}) {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const requestOptions = {
     credentials: "same-origin",
     ...options,
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-  });
+  };
+  if (path === "/state") requestOptions.cache = "no-store";
+  const response = await fetch(`${API_BASE_URL}${path}`, requestOptions);
   let payload = {};
   try { payload = await response.json(); } catch { /* non-JSON response */ }
   if (!response.ok || payload.success === false) {
@@ -2842,7 +2844,7 @@ function CoordinatorDashboard({ data, mutate, user, setActive, setNavTarget }) {
                 <tbody>
                   {incompleteList.map(row => (
                     <tr key={row.teacherId}>
-                      <td>{row.teacherName}</td>
+                      <td><div className="teacher-name-cell"><Avatar name={row.teacherName} photo={data.teachers.find(t => t.id === row.teacherId)?.profilePhoto} /><span>{row.teacherName}</span></div></td>
                       <td>
                         <div className="missing-eval-pills">
                           {row.missing.map(c => (
@@ -2888,7 +2890,7 @@ function CoordinatorDashboard({ data, mutate, user, setActive, setNavTarget }) {
             <div className="mini-list">
               {needsAttentionList.length === 0 && <EmptyState title="All good" body="No teacher below 50 this month." />}
               {needsAttentionList.map(x => (
-                <div className="mini-row" key={x.t.id}><span className="mini-name">{x.t.name}</span><span className="mini-score" style={{ color: "var(--rose-deep)" }}>{x.overall}</span></div>
+                <div className="mini-row" key={x.t.id}><Avatar name={x.t.name} photo={x.t.profilePhoto} /><span className="mini-name">{x.t.name}</span><span className="mini-score" style={{ color: "var(--rose-deep)" }}>{x.overall}</span></div>
               ))}
             </div>
           </div>
@@ -2930,7 +2932,10 @@ function CoordinatorDashboard({ data, mutate, user, setActive, setNavTarget }) {
             <h3>🏆 This Month's Leaderboard</h3>
             {lb?.released ? (
               <div className="mini-list mini-list-medals">
-                {liveTop3.map(s => <div className="mini-row" data-position={s.position} key={s.teacherId}><span className="mini-rank">{POSITION_MEDAL[s.position]}</span><span className="mini-name">{s.name}</span><span className="mini-score">{s.score}</span></div>)}
+                {liveTop3.map(s => {
+                  const teacher = data.teachers.find(t => t.id === s.teacherId);
+                  return <div className="mini-row" data-position={s.position} key={s.teacherId}><span className="mini-rank">{POSITION_MEDAL[s.position]}</span><Avatar name={s.name} photo={teacher?.profilePhoto} /><span className="mini-name">{s.name}</span><span className="mini-score">{s.score}</span></div>;
+                })}
               </div>
             ) : (
               <EmptyState title="Not yet released" body="This month's leaderboard hasn't been released to teachers yet. Release it from Leaderboard & Reward." />

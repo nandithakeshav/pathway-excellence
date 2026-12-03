@@ -564,6 +564,7 @@ app.use("/api/auth/password-reset", (_req, res) => {
 
 app.get("/api/state", authenticate, async (req, res, next) => {
   try {
+    res.set("Cache-Control", "no-store");
     const row = await stateRow();
     if (!row) return result(res, 503, { success: false, code: "STATE_NOT_INITIALIZED", message: "The school state has not been initialized. Run npm run db:init." });
     let state = withoutPasswords(row.state);
