@@ -1386,6 +1386,7 @@ function ForgotPasswordScreen({ onBack }) {
       </div>
       <div className="login-card">
         <div className="login-brand">
+          <img className="school-logo-login" src="/sri-chaitanya-pathways-logo.jpeg" alt="Sri Chaitanya Future Pathways" />
           <div className="login-brand-text-wrap">
             <div className="login-title">
               <span className="brand-pathway">Pathway</span>
@@ -1530,6 +1531,7 @@ function LoginScreen({ data, serverError, onLogin }) {
       </div>
       <div className="login-card">
         <div className="login-brand">
+          <img className="school-logo-login" src="/sri-chaitanya-pathways-logo.jpeg" alt="Sri Chaitanya Future Pathways" />
           <div className="login-brand-text-wrap">
             <div className="login-title">
               <span className="brand-pathway">Pathway</span>
@@ -1660,7 +1662,7 @@ function Sidebar({ role, active, setActive, user, onLogout, mobileOpen, setMobil
     <>
       <aside className={"sidebar" + (mobileOpen ? " open" : "")}>
         <div className="sidebar-brand">
-          <span className="sidebar-mark"><LeafSprig className="brand-flourish" /></span>
+          <span className="sidebar-mark sidebar-school-mark"><img src="/school-crest.png" alt="" /></span>
           <span className="sidebar-brand-text">
             <span className="brand-pathway">Pathway</span>
             <span className="brand-excellence">Excellence</span>
@@ -6501,13 +6503,14 @@ function GlobalStyle() {
       @keyframes pulse { 0%,100% { opacity: .4; transform: scale(1);} 50% { opacity: 1; transform: scale(1.15);} }
 
       /* ---------- login ---------- */
-      .login-screen { min-height: 100vh; width: 100%; background: radial-gradient(circle at 15% 20%, var(--cream-deep), var(--cream) 60%); display: flex; align-items: center; justify-content: center; position: relative; overflow: hidden; padding: 24px; }
+      .login-screen { min-height: 100vh; width: 100%; background: radial-gradient(circle at 15% 20%, var(--cream-deep), var(--cream) 60%); display: flex; align-items: center; justify-content: center; position: relative; overflow-x: hidden; overflow-y: auto; padding: 24px; }
       .login-decor { position: absolute; inset: 0; pointer-events: none; }
       .login-decor::before { content: ""; position: absolute; top: -80px; right: -80px; width: 320px; height: 320px; border-radius: 50%; background: radial-gradient(circle, rgba(186,215,151,0.35), transparent 70%); }
       .login-decor::after { content: ""; position: absolute; bottom: -100px; left: -100px; width: 340px; height: 340px; border-radius: 50%; background: radial-gradient(circle, rgba(103,6,38,0.08), transparent 70%); }
       .sparkle { position: absolute; color: var(--terracotta); opacity: .35; }
-      .login-card { position: relative; background: #FFFBF3; border: 1px solid var(--beige-deep); border-radius: 28px; padding: 40px 36px; width: 100%; max-width: 400px; box-shadow: 0 24px 60px -20px rgba(58,46,48,0.22); }
+      .login-card { position: relative; margin-block: auto; background: #FFFBF3; border: 1px solid var(--beige-deep); border-radius: 28px; padding: 40px 36px; width: 100%; max-width: 400px; box-shadow: 0 24px 60px -20px rgba(58,46,48,0.22); }
       .login-brand { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-bottom: 28px; }
+      .school-logo-login { display: block; width: min(100%, 248px); height: auto; border: 1px solid rgba(80, 60, 50, 0.08); border-radius: 12px; box-shadow: 0 3px 12px rgba(58,46,48,0.08); }
       .login-brand-text-wrap { display: flex; flex-direction: column; align-items: center; }
       .login-title { display: flex; flex-direction: column; align-items: center; line-height: 1; }
       .login-title .brand-pathway { font-size: 44px; }
@@ -6568,6 +6571,8 @@ function GlobalStyle() {
       .sidebar > * { position: relative; z-index: 1; }
       .sidebar-brand { display: flex; align-items: center; gap: 10px; padding: 2px 8px 24px; color: var(--charcoal); }
       .sidebar-mark { color: var(--rose-deep); font-size: 18px; width: 30px; height: 30px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; }
+      .sidebar-school-mark { width: 36px; height: 48px; overflow: hidden; border: 1px solid rgba(80, 60, 50, 0.1); border-radius: 10px; background: #fff; }
+      .sidebar-school-mark img { display: block; height: 48px; width: auto; max-width: none; }
       .brand-flourish { width: 100%; height: 100%; opacity: .8; transform: rotate(-18deg); }
       .sidebar-brand-text { display: flex; flex-direction: column; line-height: 1; }
       .brand-pathway { font-family: 'Fraunces', serif; font-weight: 700; font-size: 21px; letter-spacing: .2px; color: var(--terracotta); }
